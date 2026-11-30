@@ -75,4 +75,4 @@ fmt:
 	cd $(MODDIR) && $(GO) fmt ./...
 
 fmt-check:
-	cd $(MODDIR) && gofmt -l .
+	@out=$$(cd $(MODDIR) && gofmt -l .); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
