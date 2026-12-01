@@ -1332,7 +1332,11 @@ const fabricsMaxOwned = 32 * 2
 // fabricsOwned reads mhvtl-fabrics' state file as state_read does
 // (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_cfs.c#L435-L448):
 // fscanf "%31s %223s" pairs, at most fabricsMaxOwned, each kept when its
-// fabric is "iscsi" and its name a valid iSCSI name. Like open_nofollow it
+// fabric is "iscsi" and its name neither starts with '.' nor holds a '/'.
+// Since upstream branch feat/fabrics-rfc7143 state_read no longer asks for
+// a valid iSCSI name, so that a target created under the looser name rules
+// of earlier versions (such as "iqn.x") is still found and removed. A name
+// that is empty up to a NUL is left out: it names no target. Like open_nofollow it
 // does not follow a symlink. A file that does not exist owns nothing; any
 // other error opening or reading it is returned.
 func fabricsOwned(path string) ([]string, error) {
@@ -1376,7 +1380,7 @@ func fabricsOwned(path string) ([]string, error) {
 		if !ok {
 			break
 		}
-		if fabric == "iscsi" && conffile.ValidISCSIName(wwn) {
+		if fabric == "iscsi" && wwn != "" && wwn[0] != '.' && !strings.Contains(wwn, "/") {
 			owned = append(owned, wwn)
 		}
 	}

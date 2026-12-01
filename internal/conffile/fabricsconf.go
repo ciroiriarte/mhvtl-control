@@ -247,20 +247,79 @@ func parseFabID(s string) (int64, bool) {
 	return v, s != "" && strings.TrimRightFunc(rest, isCSpace) == "" && v >= 0
 }
 
-// ValidISCSIName is fab_valid_iscsi_name
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L104-L123):
-// an iqn., eui. or naa. name of 5 to 223 bytes, of lower-case letters,
-// digits, '.', '-' and ':' only.
+// fabIQNFormat and fabNameFormat are IQN_FORMAT and NAME_FORMAT of
+// mhVTL's usr/fabrics_conf.c, the forms its name errors quote.
+const (
+	fabIQNFormat  = "iqn.YYYY-MM.reversed.domain[:suffix]"
+	fabNameFormat = "in lower case: " + fabIQNFormat + ", eui. and 16 hex digits, or naa. and 16 or 32 hex digits"
+)
+
+// ValidISCSIName is fab_valid_iscsi_name of mhVTL's usr/fabrics_conf.c
+// (upstream branch feat/fabrics-rfc7143): an iSCSI name of RFC 7143
+// section 4.2.7 (https://www.rfc-editor.org/rfc/rfc7143#section-4.2.7) of
+// at most 223 bytes, of lower-case letters, digits, '.', '-' and ':' only
+// (the ASCII subset RFC 3722 stringprep leaves; upper case is refused, not
+// folded), and either "iqn." with a valid date and naming authority
+// (validIQN), "eui." and 16 hex digits (section 4.2.7.5) or "naa." and 16
+// or 32 hex digits (section 4.2.7.6).
 func ValidISCSIName(s string) bool {
-	if !strings.HasPrefix(s, "iqn.") && !strings.HasPrefix(s, "eui.") && !strings.HasPrefix(s, "naa.") {
-		return false
-	}
-	if len(s) > fabNameMax-1 || len(s) <= 4 {
+	if len(s) > fabNameMax-1 {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == ':') {
+			return false
+		}
+	}
+	switch {
+	case strings.HasPrefix(s, "iqn."):
+		return validIQN(s[4:])
+	case strings.HasPrefix(s, "eui."):
+		return hexTail(s[4:], 16)
+	case strings.HasPrefix(s, "naa."):
+		return hexTail(s[4:], 16) || hexTail(s[4:], 32)
+	}
+	return false
+}
+
+// hexTail is hex_tail: s is n lower-case hex digits.
+func hexTail(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if !(s[i] >= '0' && s[i] <= '9' || s[i] >= 'a' && s[i] <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// validIQN is valid_iqn on what follows "iqn.": "yyyy-mm." with a month 01
+// to 12, then a reversed domain name up to the first ':' or the end, of
+// dot-separated labels that are not empty and neither start nor end with
+// '-' (RFC 3720 section 3.2.6.3.1,
+// https://www.rfc-editor.org/rfc/rfc3720#section-3.2.6.3.1). The suffix
+// after the ':' is free.
+func validIQN(c string) bool {
+	if len(c) < 8 || c[4] != '-' || c[7] != '.' {
+		return false
+	}
+	for i := 0; i < 7; i++ {
+		if i != 4 && !(c[i] >= '0' && c[i] <= '9') {
+			return false
+		}
+	}
+	if m := int(c[5]-'0')*10 + int(c[6]-'0'); m < 1 || m > 12 {
+		return false
+	}
+	domain := c[8:]
+	if k := strings.IndexByte(domain, ':'); k >= 0 {
+		domain = domain[:k]
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if label == "" || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 	}
@@ -373,9 +432,10 @@ func (r *fabRecord) iscsiField(name, value string) string {
 		r.portals = append(r.portals, p)
 	case "base name":
 		// copy_value cannot fail on a valid name: it is shorter than
-		// FAB_NAME_MAX.
-		if !ValidISCSIName(value) {
-			return fmt.Sprintf("base name '%s' is not an iSCSI name", value)
+		// FAB_NAME_MAX. ".lib<ID>" is appended to it, which only an
+		// iqn. name can take: eui. and naa. names have a fixed length.
+		if !strings.HasPrefix(value, "iqn.") || !ValidISCSIName(value) {
+			return fmt.Sprintf("base name '%s' is not a lower case iqn. name (%s)", value, fabIQNFormat)
 		}
 		r.baseName = value
 	default:
@@ -391,7 +451,7 @@ func (r *fabRecord) targetField(name, value string) string {
 	switch name {
 	case "initiator name":
 		if !ValidISCSIName(value) {
-			return fmt.Sprintf("initiator name '%s' is not an iSCSI name (lower case iqn., eui. or naa.)", value)
+			return fmt.Sprintf("initiator name '%s' is not an iSCSI name (%s)", value, fabNameFormat)
 		}
 		for _, i := range r.initiators {
 			if i == value {
@@ -405,7 +465,7 @@ func (r *fabRecord) targetField(name, value string) string {
 		return ""
 	case "target name":
 		if !ValidISCSIName(value) {
-			return fmt.Sprintf("target name '%s' is not an iSCSI name", value)
+			return fmt.Sprintf("target name '%s' is not an iSCSI name (%s)", value, fabNameFormat)
 		}
 		r.wwn = value
 		return ""

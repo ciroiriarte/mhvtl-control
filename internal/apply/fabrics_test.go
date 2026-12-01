@@ -803,7 +803,9 @@ func TestFabricsOwned(t *testing.T) {
 	}{
 		{"empty", "", nil},
 		{"one", "iscsi " + w + "\n", []string{w}},
-		{"other fabric and bad name skipped", "loopback " + w + "\niscsi not-a-name\niscsi " + w + "\n", []string{w}},
+		{"other fabric and unsafe names skipped", "loopback " + w + "\niscsi .x\niscsi ..\niscsi a/b\niscsi " + w + "\n", []string{w}},
+		{"name of the earlier, looser rules kept", "iscsi iqn.x\n", []string{"iqn.x"}},
+		{"name empty up to a NUL skipped", "iscsi \x00x\n", nil},
 		{"any white space", "  iscsi\t\t" + w + "\v\f", []string{w}},
 		{"odd token at the end", "iscsi " + w + "\niscsi", []string{w}},
 		{"long fabric splits", strings.Repeat("x", 31) + "iscsi " + w + "\n", nil},

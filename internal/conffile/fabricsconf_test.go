@@ -182,10 +182,15 @@ func TestFabricsParseErrors(t *testing.T) {
 		{"target name twice", "iSCSI:\niSCSI target: 10\n Target name: iqn.2024-01.x:t\niSCSI target: 30\n Target name: iqn.2024-01.x:t\n", 4, "target name iqn.2024-01.x:t is used twice"},
 		{"mutual name alone", tgt + " CHAP name: a\n CHAP secret: abcdefghijkl\n Mutual CHAP name: b\n", 2, "mutual CHAP name and secret go together"},
 		{"secret too long", tgt + " CHAP name: a\n CHAP secret: " + long(256) + "\n", 4, "chap secret is longer than 255 bytes"},
-		{"name too long", tgt + " Target name: iqn." + long(220) + "\n", 3, "is not an iSCSI name"},
+		{"name too long", tgt + " Target name: " + fabLongIQN(224) + "\n", 3, "is not an iSCSI name"},
 		{"bare prefix name", tgt + " Initiator name: iqn.\n", 3, "is not an iSCSI name"},
-		{"bad base name", "iSCSI:\n Base name: IQN.2024-01.x\n", 2, "base name 'IQN.2024-01.x' is not an iSCSI name"},
-		{"empty base name", "iSCSI:\n Base name:\n", 2, "base name '' is not an iSCSI name"},
+		{"bad base name", "iSCSI:\n Base name: IQN.2024-01.x\n", 2, "base name 'IQN.2024-01.x' is not a lower case iqn. name"},
+		{"eui. base name", "iSCSI:\n Base name: eui.02004567a425678d\n", 2, "is not a lower case iqn. name (iqn.YYYY-MM.reversed.domain[:suffix])"},
+		{"naa. base name", "iSCSI:\n Base name: naa.52004567ba64678d\n", 2, "is not a lower case iqn. name"},
+		{"malformed iqn. base name", "iSCSI:\n Base name: iqn.2024.example\n", 2, "is not a lower case iqn. name"},
+		{"malformed eui. target name", tgt + " Target name: eui.xyz\n", 3, "target name 'eui.xyz' is not an iSCSI name (in lower case: iqn."},
+		{"invalid month in initiator name", tgt + " Initiator name: iqn.2024-13.x:y\n", 3, "is not an iSCSI name (in lower case:"},
+		{"empty base name", "iSCSI:\n Base name:\n", 2, "base name '' is not a lower case iqn. name"},
 		{"empty portal", "iSCSI:\n Portal:\n", 2, "is not ADDRESS"},
 		{"portal too long", "iSCSI:\n Portal: [" + strings.Repeat("0:", 34) + ":1]\n", 2, "is not ADDRESS"},
 		{"junk after bracket", "iSCSI:\n Portal: [2001:db8::1]x\n", 2, "is not ADDRESS"},
@@ -238,9 +243,10 @@ func TestFabricsParseAccepts(t *testing.T) {
 		"plus sign id":          "iSCSI:\niSCSI target: +5\n",
 		"longest line":          "iSCSI:\n#" + strings.Repeat("a", 1021) + "\n",
 		"longest last line":     "iSCSI:\n#" + strings.Repeat("a", 1021),
-		"longest name":          "iSCSI:\n Base name: iqn." + strings.Repeat("a", 219) + "\n",
+		"longest name":          "iSCSI:\n Base name: " + fabLongIQN(223) + "\n",
 		"longest secret":        "iSCSI:\niSCSI target: 1\n CHAP name: a\n CHAP secret: " + strings.Repeat("s", 255) + "\n",
 		"repeated base name":    "iSCSI:\n Base name: iqn.2024-01.x:a\n Base name: iqn.2024-01.x:b\n",
+		"eui. and naa. names":   "iSCSI:\niSCSI target: 10\n Target name: naa.52004567ba64678d\n Initiator name: eui.02004567a425678d\n",
 	} {
 		t.Run(name, func(t *testing.T) { mustFabrics(t, in) })
 	}
@@ -269,24 +275,62 @@ func TestFabricsSecretNeverInProblem(t *testing.T) {
 	}
 }
 
+// fabLongIQN is a valid iqn. name of n bytes (n >= 24).
+func fabLongIQN(n int) string {
+	return "iqn.2024-01.com.example:" + strings.Repeat("a", n-24)
+}
+
+// Mirrors test_iscsi_names.
 func TestValidISCSIName(t *testing.T) {
-	for s, want := range map[string]bool{
-		"iqn.2024-01.com.example:pbs1":    true,
-		"eui.02004567a425678d":            true,
-		"naa.52004567ba64678d":            true,
-		"iqn.":                            false,
-		"iqn.x":                           true,
-		"IQN.2024-01.x":                   false,
-		"iqn.2024-01.X":                   false,
-		"iqn.2024-01.x/y":                 false,
-		"iqn.2024-01.x_y":                 false,
-		"iqn.2024-01.x y":                 false,
-		"foo.bar":                         false,
-		"iqn." + strings.Repeat("a", 219): true,
-		"iqn." + strings.Repeat("a", 220): false,
-	} {
-		if got := ValidISCSIName(s); got != want {
-			t.Errorf("ValidISCSIName(%q) = %v", s, got)
+	good := []string{
+		"iqn.2024-01.com.example",
+		"iqn.2024-01.com.example:pbs1",
+		"iqn.1994-05.com.redhat:5c6e2e6c8ba6",
+		"iqn.2004-10.com.ubuntu:01:abcdef:x.y-z",
+		"iqn.1991-05.com.microsoft:host.domain",
+		"iqn.2024-12.x",
+		"eui.02004567a425678d",
+		"naa.52004567ba64678d",
+		"naa.62004567ba64678d0123456789abcdef",
+		fabLongIQN(223), // RFC 7143 section 4.2.7.1: up to 223 bytes
+	}
+	bad := []string{
+		"iqn.x",
+		"iqn.2024.com.example", // no month
+		"iqn.2024-1.com.example",
+		"iqn.2024-00.com.example",
+		"iqn.2024-13.com.example",
+		"iqn.2024-01", // no naming authority
+		"iqn.2024-01.",
+		"iqn.2024-01:x",
+		"iqn.2024-01.com..example",
+		"iqn.2024-01.com.example.:x",
+		"iqn.2024-01.-com.example",
+		"iqn.2024-01.com-.example",
+		"iqn.2024-01.com.example:a/b",
+		"iqn.2024-01.com.Example", // upper case is not folded
+		"IQN.2024-01.com.example",
+		"eui.02004567A425678D",
+		"eui.02004567a425678", // 15 digits
+		"eui.02004567a425678d0",
+		"eui.02004567a425678g",
+		"eui.02004567a425678d.lib10",
+		"naa.52004567ba64678d01", // neither 16 nor 32
+		"naa.",
+		"iqm.2024-01.com.example",
+		"",
+		"iqn.2024-01.x_y",
+		"iqn.2024-01.x y",
+		fabLongIQN(224),
+	}
+	for _, s := range good {
+		if !ValidISCSIName(s) {
+			t.Errorf("ValidISCSIName(%q) = false", s)
+		}
+	}
+	for _, s := range bad {
+		if ValidISCSIName(s) {
+			t.Errorf("ValidISCSIName(%q) = true", s)
 		}
 	}
 }
@@ -323,7 +367,7 @@ func TestFabricsCheckPlan(t *testing.T) {
 		{"same name, standalone later", "iSCSI:\n Base name: " + fabBase + "\niSCSI target: 10\n Target name: " + fabBase + ".tape50\niSCSI target: 50\n", 5, "is used twice"},
 		{"base name required", "iSCSI:\niSCSI target: 10\n", 2, "Base name"},
 		{"not needed when named", "iSCSI:\niSCSI target: 10\n Target name: " + fabW10 + "\n", 0, ""},
-		{"derived name too long", "iSCSI:\n Base name: iqn." + strings.Repeat("a", 214) + "\niSCSI target: 10\n", 3, "derived name is too long or invalid"},
+		{"derived name too long", "iSCSI:\n Base name: " + fabLongIQN(218) + "\niSCSI target: 10\n", 3, "derived name is too long or invalid"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -686,7 +730,7 @@ func TestFabricsEditRefused(t *testing.T) {
 		{"portal twice", func(c *FabricsConf) error { return c.SetISCSI([]string{"192.0.2.1", "192.0.2.1"}, nil) }, "listed twice"},
 		{"comment in value", func(c *FabricsConf) error { return c.SetISCSI([]string{"192.0.2.1 #x"}, nil) }, "starts a comment"},
 		{"newline in value", func(c *FabricsConf) error { return c.SetISCSI(nil, strp("iqn.2024-01.x:a\nFC:")) }, "control character"},
-		{"bad base name", func(c *FabricsConf) error { return c.SetISCSI(nil, strp("IQN.x")) }, "is not an iSCSI name"},
+		{"bad base name", func(c *FabricsConf) error { return c.SetISCSI(nil, strp("IQN.x")) }, "is not a lower case iqn. name"},
 		{"upper-case initiator", func(c *FabricsConf) error {
 			return c.UpsertTarget(10, TargetEdit{Initiators: []string{"IQN.2024-01.x:a"}})
 		}, "is not an iSCSI name"},
