@@ -95,7 +95,8 @@ const iscsiCfg = {
       mutual_chap: false, mutual_chap_name: "", secret: SECRET, chap_secret: SECRET, device: { kind: "library", id: 10 } },
     { id: 50, target_name: "iqn.custom:d50", wwn: "iqn.custom:d50", initiators: [], chap: false, mutual_chap: true,
       mutual_chap_name: "tgt", mutual_chap_secret: MUTUAL, device: { kind: "drive", id: 50 } },
-    { id: 70, wwn: "iqn.2026-01.org.example:lib70", initiators: [], chap: false, mutual_chap: false, device: null },
+    { id: 70, wwn: "iqn.2026-01.org.example:lib70", initiators: ["iqn.c", "iqn.d"], chap: false, mutual_chap: false, device: null,
+      initiator_chap: [{ initiator: "iqn.c", chap: true, chap_name: "c", mutual_chap: false }, { initiator: "iqn.d", chap: true, mutual_chap: false }] },
   ],
   problems: [{ line: 4, message: "unknown key Foo" }], warnings: ["Portal 0.0.0.0:3260 listens on every address"],
 };
@@ -131,6 +132,7 @@ test("iscsiRows merges device.conf, fabrics.conf targets and configfs", () => {
   assert.strictEqual(d50.targetName, "iqn.custom:d50");
   assert.strictEqual(d50.mutualChap, "Mutual CHAP: on (tgt)");
   assert.strictEqual(o70.present, false);
+  assert.strictEqual(o70.chap, "CHAP: off; 2 initiators have their own");
 });
 
 test("iscsiRows reads configfs state only from iSCSI fabrics", () => {

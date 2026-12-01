@@ -1925,6 +1925,10 @@
       r.targetName = String(t.target_name || "");
       r.initiators = coerceArray(t.initiators).map(String);
       r.chap = chapText(!!t.chap, t.chap_name, "CHAP");
+      // Initiators with CHAP lines of their own (edited by hand) use those,
+      // not the record's.
+      var own = coerceArray(t.initiator_chap).length;
+      if (own) { r.chap += "; " + own + (own === 1 ? " initiator has its own" : " initiators have their own"); }
       r.mutualChap = chapText(!!t.mutual_chap, t.mutual_chap_name, "Mutual CHAP");
       // The dialog's prefill: the non-secret fields only.
       r.target = { target_name: r.targetName, initiators: r.initiators.slice(), chap: !!t.chap, mutual_chap: !!t.mutual_chap };
