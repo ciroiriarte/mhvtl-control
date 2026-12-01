@@ -1316,25 +1316,32 @@ func MaskSecrets(s string, secrets []string) string {
 	return s
 }
 
-// fabSecretField matches the start of a line naming a CHAP or mutual CHAP
-// secret, commented out or not, in any case and spacing. Before and between
-// the words
-// it takes any isspace() byte, since split_field collapses them all to one
-// blank (" CHAP\vsecret:" is a CHAP secret to mhvtl-fabrics).
-var fabSecretField = regexp.MustCompile(`^[ \t\v\f\r#]*(?i:(?:mutual[ \t\v\f\r]*)?chap[ \t\v\f\r]*secret)`)
+// fabSecretField matches the start of a line naming a secret, commented out
+// or not, in any case and spacing: "CHAP secret", "Mutual CHAP secret" and
+// their per-initiator forms "Initiator CHAP secret" and "Initiator mutual
+// CHAP secret". Before and between the words it takes any isspace() byte,
+// since split_field collapses them all to one blank (" CHAP\vsecret:" is a
+// CHAP secret to mhvtl-fabrics), or none, which masks more than upstream
+// reads as a secret.
+var fabSecretField = regexp.MustCompile(`^[ \t\v\f\r#]*(?i:(?:initiator[ \t\v\f\r]*)?(?:mutual[ \t\v\f\r]*)?chap[ \t\v\f\r]*secret)`)
 
-// shownName is the field name a Problem shows: the canonical "chap secret"
-// or "mutual chap secret" for a name fabSecretField matches, which may hold
-// the start of a secret, else the name.
+// shownName is the field name a Problem shows: the canonical secret field
+// name for a name fabSecretField matches, which may hold the start of a
+// secret, else the name.
 func shownName(name string) string {
 	m := fabSecretField.FindStringIndex(name)
 	if m == nil {
 		return name
 	}
-	if strings.Contains(strings.ToLower(name[:m[1]]), "mutual") {
-		return chapFields[3]
+	head := strings.ToLower(name[:m[1]])
+	shown := chapFields[1]
+	if strings.Contains(head, "mutual") {
+		shown = chapFields[3]
 	}
-	return chapFields[1]
+	if strings.Contains(head, "initiator") {
+		shown = "initiator " + shown
+	}
+	return shown
 }
 
 // clearFields are the fields whose values GET /transports/iscsi/config
@@ -1412,11 +1419,11 @@ func FabricsClearValues(data []byte) []string {
 	return out
 }
 
-// RedactFabrics returns data with the value of every CHAP secret and
-// Mutual CHAP secret line replaced by "********", every other byte as it
+// RedactFabrics returns data with the value of every secret line (CHAP,
+// mutual CHAP, and their Initiator forms) replaced by "********", every other byte as it
 // was. It works on any text, parseable or not, for audit diffs and
 // previews. A line counts as a secret line when it starts (after blanks
-// and '#') with "CHAP secret" or "Mutual CHAP secret" in any case, so a
+// and '#') with a secret field name (fabSecretField) in any case, so a
 // commented-out secret and a mistyped one ("CHAP secret abc", no colon) are
 // masked too. Everything after the name and its ':' is masked, a trailing
 // comment included: in a file being fixed the "comment" may be the tail of

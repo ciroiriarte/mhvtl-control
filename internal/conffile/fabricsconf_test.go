@@ -824,6 +824,50 @@ func TestRedactFabricsAnySpace(t *testing.T) {
 	}
 }
 
+// TestRedactFabricsInitiatorSecrets: the per-initiator secret lines of
+// fabrics.conf(5) are masked like the record's, in any case and spacing,
+// commented out or not, in the redaction, the secrets list, the diff and
+// MaskFileLine's input.
+func TestRedactFabricsInitiatorSecrets(t *testing.T) {
+	for _, line := range []string{
+		"  Initiator CHAP secret: OLDSECRET11xx",
+		"  Initiator mutual CHAP secret: OLDSECRET11xx",
+		"\tinitiator  MUTUAL\vchap secret:OLDSECRET11xx # c",
+		"#  Initiator CHAP secret: OLDSECRET11xx",
+		" Initiator CHAP secret OLDSECRET11xx",
+		" InitiatorCHAPsecret: OLDSECRET11xx",
+	} {
+		in := "iSCSI target: 10\n Initiator name: iqn.2024-01.com.example:a\n" + line + "\n"
+		if got := string(RedactFabrics([]byte(in))); strings.Contains(got, "OLDSECRET11") || !strings.Contains(got, SecretMask) {
+			t.Errorf("%q: not masked: %q", line, got)
+		}
+		if s := FabricsSecrets([]byte(in)); len(s) == 0 || !strings.HasPrefix(s[0], "OLDSECRET11xx") {
+			t.Errorf("%q: FabricsSecrets = %q", line, s)
+		}
+		if d := FabricsDiff(nil, []byte(in)); strings.Contains(d, "OLDSECRET11") {
+			t.Errorf("%q: diff shows the secret: %q", line, d)
+		}
+		if got := MaskFileLine(line, FabricsSecrets([]byte(in))); strings.Contains(got, "OLDSECRET11") {
+			t.Errorf("%q: MaskFileLine = %q", line, got)
+		}
+	}
+	// A malformed line is reported under the canonical name.
+	for line, want := range map[string]string{
+		"  Initiator CHAP secret hunter2:":        "initiator chap secret",
+		"  Initiator mutual CHAP secret hunter2:": "initiator mutual chap secret",
+	} {
+		c := ParseFabricsConf([]byte("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.com.example:a\n" + line + "\n"))
+		if len(c.Problems) == 0 {
+			t.Errorf("%q: no problem", line)
+		}
+		for _, p := range c.Problems {
+			if strings.Contains(p.Msg, "hunter2") || !strings.Contains(p.Msg, want) {
+				t.Errorf("%q: problem %q", line, p.Msg)
+			}
+		}
+	}
+}
+
 // A secret that contains another is masked whole, whatever the order the
 // secrets come in.
 func TestMaskSecrets(t *testing.T) {
