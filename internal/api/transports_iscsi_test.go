@@ -443,6 +443,9 @@ func TestISCSIBindInvalid(t *testing.T) {
 		{"mutual only, chap stored", map[string]any{"library": 10, "mutual_chap": map[string]string{"name": "m", "secret": chapSecret}}, 422, "chap"},
 		{"chap set and cleared", map[string]any{"library": 10, "clear_chap": true, "chap": map[string]string{"name": "a", "secret": "abcdefghijkl"}}, 422, "chap"},
 		{"blank in secret", map[string]any{"library": 30, "chap": map[string]string{"name": "a", "secret": "Leaky Secret9"}}, 422, "chap"},
+		{"short secret", map[string]any{"library": 30, "chap": map[string]string{"name": "a", "secret": "abcdefghijk"}}, 422, "chap"},
+		{"short mutual secret", map[string]any{"library": 30, "chap": map[string]string{"name": "a", "secret": "abcdefghijkl"},
+			"mutual_chap": map[string]string{"name": "m", "secret": "mnopqrstuvw"}}, 422, "mutual_chap"},
 		{"negative library", map[string]any{"library": -1, "initiators": []string{pbsIQN}}, 400, ""},
 		{"no library", map[string]any{"initiators": []string{pbsIQN}}, 400, ""},
 	} {
@@ -455,6 +458,80 @@ func TestISCSIBindInvalid(t *testing.T) {
 	}
 	if n := len(e.fabricsReqs()); n != 0 {
 		t.Errorf("%d helper requests", n)
+	}
+}
+
+const (
+	initSecret   = "Init1-secret-0001"
+	initMutual   = "Init1-mutual-0001"
+	init2Secret  = "Init2-secret-0002"
+	pbs2IQN      = "iqn.2024-01.com.example:pbs2"
+	fabricsPerIn = "VERSION: 1\n\niSCSI:\n Portal: 192.0.2.10:3260\n Base name: " + baseName + "\n\n" +
+		"iSCSI target: 10\n" +
+		" Initiator name: " + pbsIQN + "\n" +
+		"  Initiator CHAP name: pbs1\n" +
+		"  Initiator CHAP secret: " + initSecret + "\n" +
+		"  Initiator mutual CHAP name: vtl1\n" +
+		"  Initiator mutual CHAP secret: " + initMutual + "\n" +
+		" Initiator name: " + pbs2IQN + "\n" +
+		"  Initiator CHAP name: pbs2\n" +
+		"  Initiator CHAP secret: " + init2Secret + "\n"
+)
+
+// TestISCSIPerInitiatorCHAP: an initiator's own CHAP lines show in GET
+// config as booleans (and names with a token), never their secrets, and
+// previews mask them.
+func TestISCSIPerInitiatorCHAP(t *testing.T) {
+	e := iscsiEnv(t, fabricsPerIn, "reload", nil)
+	rec := e.call(http.MethodGet, "/api/v1/transports/iscsi/config", nil)
+	noSecrets(t, "GET config", rec.Body.String(), initSecret, initMutual, init2Secret)
+	got := decodeBody[iscsiConfigDTO](t, rec)
+	want := []iscsiInitiatorCHAPDTO{
+		{Initiator: pbsIQN, CHAP: true, CHAPName: "pbs1", MutualCHAP: true, MutualCHAPName: "vtl1"},
+		{Initiator: pbs2IQN, CHAP: true, CHAPName: "pbs2"},
+	}
+	if len(got.Targets) != 1 || got.Targets[0].CHAP || !reflect.DeepEqual(got.Targets[0].InitiatorCHAP, want) || len(got.Problems) != 0 {
+		t.Errorf("config = %+v", got)
+	}
+
+	anon := iscsiEnv(t, fabricsPerIn, "reload", func(c *Config) { c.Token = "" })
+	rec = anon.call(http.MethodGet, "/api/v1/transports/iscsi/config", nil)
+	if b := rec.Body.String(); strings.Contains(b, "chap_name") || strings.Contains(b, "pbs1") || !strings.Contains(b, `"initiator_chap"`) {
+		t.Errorf("without a token: %s", b)
+	}
+
+	// Removing an initiator removes its lines; the diff masks the secret.
+	rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 10, "initiators": []string{pbsIQN}, "dry_run": true})
+	noSecrets(t, "remove pbs2", rec.Body.String(), initSecret, initMutual, init2Secret)
+	if d := decodeBody[iscsiWriteDTO](t, rec).Diff; rec.Code != http.StatusOK ||
+		!strings.Contains(d, "-  Initiator CHAP secret: ********\n") || !strings.Contains(d, "- Initiator name: "+pbs2IQN) {
+		t.Errorf("remove pbs2: %d %s", rec.Code, rec.Body)
+	}
+	// Clearing CHAP removes every initiator's lines.
+	rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 10, "clear_chap": true, "dry_run": true})
+	noSecrets(t, "clear chap", rec.Body.String(), initSecret, initMutual, init2Secret)
+	if d := decodeBody[iscsiWriteDTO](t, rec).Diff; rec.Code != http.StatusOK || strings.Count(d, "Initiator CHAP secret: ********") != 2 ||
+		!strings.Contains(d, "-  Initiator mutual CHAP secret: ********") {
+		t.Errorf("clear chap: %d %s", rec.Code, rec.Body)
+	}
+	// A new initiator without CHAP of its own, and no record CHAP to fall
+	// back to: refused on initiators.
+	rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 10,
+		"initiators": []string{pbsIQN, pbs2IQN, "iqn.2024-01.com.example:pbs3"}, "dry_run": true})
+	if body := decodeBody[fieldErrBody](t, rec); rec.Code != http.StatusUnprocessableEntity || body.Error.Field != "initiators" ||
+		!strings.Contains(body.Error.Message, "has CHAP and iqn.2024-01.com.example:pbs3 has none") {
+		t.Errorf("initiator without CHAP: %d %s", rec.Code, rec.Body)
+	}
+	for msg, want := range map[string]string{
+		"target 10, initiator " + pbsIQN + ": CHAP name and CHAP secret go together": "",
+		"initiator chap secret is shorter than 12 octets":                            "",
+		"target 10: initiator a has CHAP and b has none":                             "initiators",
+		"chap secret is shorter than 12 octets":                                      "chap",
+		"mutual chap secret is shorter than 12 octets":                               "mutual_chap",
+	} {
+		if f := fieldOf(msg, []string{"library", "initiators", "target_name", "chap", "mutual_chap"}); f != want {
+			t.Errorf("fieldOf(%q) = %q, want %q", msg, f, want)
+		}
 	}
 }
 

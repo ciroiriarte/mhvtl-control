@@ -60,6 +60,20 @@ type iscsiTargetDTO struct {
 	MutualCHAP     bool            `json:"mutual_chap"`
 	MutualCHAPName string          `json:"mutual_chap_name,omitempty"`
 	Device         *iscsiDeviceDTO `json:"device"`
+	// InitiatorCHAP lists the initiators with "Initiator CHAP" lines of
+	// their own, which replace the record's CHAP and mutual CHAP above for
+	// them; left out when there are none. They are edited by hand only.
+	InitiatorCHAP []iscsiInitiatorCHAPDTO `json:"initiator_chap,omitempty"`
+}
+
+// iscsiInitiatorCHAPDTO is an initiator's own CHAP state, as booleans and,
+// with an API token, names.
+type iscsiInitiatorCHAPDTO struct {
+	Initiator      string `json:"initiator"`
+	CHAP           bool   `json:"chap"`
+	CHAPName       string `json:"chap_name,omitempty"`
+	MutualCHAP     bool   `json:"mutual_chap"`
+	MutualCHAPName string `json:"mutual_chap_name,omitempty"`
 }
 
 // iscsiProblemDTO is one problem of fabrics.conf. Kind "parse" is a line
@@ -331,6 +345,13 @@ func (s *Server) handleISCSIConfig(w http.ResponseWriter, _ *http.Request) {
 		if s.cfg.Token != "" {
 			dto.CHAPName, dto.MutualCHAPName = t.CHAPName, t.MutualCHAPName
 		}
+		for _, ic := range t.InitiatorCHAP {
+			i := iscsiInitiatorCHAPDTO{Initiator: ic.Initiator, CHAP: ic.HasCHAP, MutualCHAP: ic.HasMutualCHAP}
+			if s.cfg.Token != "" {
+				i.CHAPName, i.MutualCHAPName = ic.CHAPName, ic.MutualCHAPName
+			}
+			dto.InitiatorCHAP = append(dto.InitiatorCHAP, i)
+		}
 		out.Targets = append(out.Targets, dto)
 	}
 	ps, kind := f.conf.Problems, "parse"
@@ -457,7 +478,16 @@ type fabricsInvalid struct {
 // fieldKeywords attribute a conffile message to a request field, first
 // match wins: "mutual chap" before "chap", "base name" before "target
 // name" (CheckPlan's "no Target name and the iSCSI record no Base name").
+// An initiator's own CHAP lines ("target 10, initiator <name>: ...",
+// "initiator chap secret ...") are no request field: a request cannot set
+// them, so their messages name none rather than the record's chap. A
+// record whose initiators have CHAP of their own refuses a new initiator
+// without it ("initiator <a> has CHAP and <b> has none"): initiators.
 var fieldKeywords = []struct{ word, field string }{
+	{"has chap and", "initiators"},
+	{", initiator ", ""},
+	{"initiator chap", ""},
+	{"initiator mutual chap", ""},
 	{"mutual chap", "mutual_chap"},
 	{"chap", "chap"},
 	{"base name", "base_name"},
@@ -626,14 +656,24 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 
 // secretPair refuses a bind that sets one CHAP secret of a target whose
 // other-direction secret is stored, without sending that one too.
-// fabrics.conf(5) requires the mutual CHAP secret to differ from the CHAP
-// secret (check_target,
-// https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L321-L348),
+// fabrics.conf(5) forbids a CHAP secret that is a mutual CHAP secret (RFC
+// 7143 section 9.2.1, https://www.rfc-editor.org/rfc/rfc7143#section-9.2.1),
 // so such a bind would be refused exactly when the secret sent equals the
 // stored one: a dry run would tell the client a stored secret. The refusal
 // depends only on which fields the request sends, so the two secrets are
 // compared only when both come in the same request. Clearing mutual CHAP,
 // or CHAP with it, compares nothing.
+//
+// This covers the record's own pair only. mhvtl-fabrics (upstream branch
+// feat/fabrics-rfc7143) compares every CHAP secret with every mutual
+// CHAP secret of the file, other records' and initiators' included, so a
+// bind is also refused when the secret it sends is one of those. That
+// refusal still answers one equality guess per request against a stored
+// secret of the other direction; no check that depends only on the fields
+// sent can rule it out without refusing every secret while another record
+// has mutual CHAP. Secrets now have at least 12 octets, which bounds the
+// guess, and the client holds the API token, with which it can replace
+// any secret.
 func secretPair(req iscsiBindRequest, t conffile.FabricsTarget) *fabricsInvalid {
 	if req.ClearCHAP {
 		return nil
