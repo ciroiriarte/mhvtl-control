@@ -835,7 +835,7 @@ func TestFabricsEditPerInitiator(t *testing.T) {
 // TestFabricsEditInitiatorComments: a removed initiator takes the comments
 // directly after its last own line, which would be left above the next
 // initiator, but not one before a record line, between its lines or after
-// them.
+// them, nor one above the next record's header.
 func TestFabricsEditInitiatorComments(t *testing.T) {
 	const (
 		a = "iqn.2024-01.com.example:a"
@@ -853,6 +853,9 @@ func TestFabricsEditInitiatorComments(t *testing.T) {
 		{"comment of a record line after the last own line stays",
 			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n # custom name\n Target name: iqn.2024-01.com.example:t10\n",
 			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n # custom name\n Target name: iqn.2024-01.com.example:t10\n"},
+		{"comment above the next record's header stays",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n# library 20: the backup library\niSCSI target: 20\n Initiator name: " + b + "\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n# library 20: the backup library\niSCSI target: 20\n Initiator name: " + b + "\n"},
 		{"comment of a record line between the lines stays",
 			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n # record mutual\n Target name: iqn.2024-01.com.example:t10\n" +
 				"  Initiator CHAP name: a\n  # a's secret\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,

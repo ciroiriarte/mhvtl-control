@@ -1058,10 +1058,13 @@ func (r *fabRecord) end() int {
 // after the last initiator's lines. A removed initiator also takes the
 // comment lines between two of its own lines with no other field between
 // them, which may quote its secrets, and those directly after its last own
-// line when the next initiator, a blank line or the end of the file
-// follows them: they would be left above the next initiator. A comment
-// that precedes a record line, such as a Target name between or after the
-// initiator's lines, belongs to that line and stays.
+// line when the end of the file, a blank line or an Initiator name of the
+// record follows them. A comment followed directly by the next Initiator
+// name goes too: it may quote the removed initiator's secret, and would
+// be left above an initiator it does not describe. A comment that
+// precedes any other line belongs to that line and stays: a record line
+// such as a Target name between or after the initiator's lines, or the
+// next record's header (its comment block, leadingStart).
 func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 	want := map[string]bool{}
 	for _, v := range values {
@@ -1098,7 +1101,11 @@ func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 		for j < len(e.c.lines) && isFabComment(e.c.lines[j].Text) {
 			j++
 		}
-		if initiator, isField := field[j]; !isField || initiator {
+		// What follows the comments: the end of the file, a blank line or
+		// an Initiator name of this record. Before anything else, such as
+		// a record line or the next record's header (whose comment block
+		// it is, leadingStart), they stay.
+		if j == len(e.c.lines) || strings.TrimSpace(e.c.lines[j].Text) == "" || field[j] {
 			for k := own[len(own)-1] + 1; k < j; k++ {
 				e.del[k] = true
 			}
