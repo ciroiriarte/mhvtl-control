@@ -1054,25 +1054,62 @@ func (r *fabRecord) end() int {
 // and new values are added after the field's last line. For "initiator
 // name", the "Initiator CHAP ..." lines after an Initiator name line, up
 // to the next one, are that initiator's (fab_conf_parse attaches them to
-// the nearest Initiator name above): they stay and go with it, the
-// comment lines among them included, and new initiators are added after
-// the last initiator's lines.
+// the nearest Initiator name above, record lines between them
+// notwithstanding): they stay and go with it, and new initiators are added
+// after the last initiator's lines. A removed initiator also takes the
+// comment lines between two of its own lines with no other field between
+// them, which may quote its secrets, and those directly after its last own
+// line when the next initiator, a blank line or the end of the file
+// follows them: they would be left above the next initiator. A comment
+// that precedes a record line, such as a Target name between or after the
+// initiator's lines, belongs to that line and stays.
 func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 	want := map[string]bool{}
 	for _, v := range values {
 		want[v] = true
 	}
-	at, dropped := -1, false
+	// own are the lines of the initiator being read, in order, the
+	// Initiator name line first; field marks every field line, true for
+	// an Initiator name.
+	var own []int
+	dropped := false
+	field := map[int]bool{}
+	for _, f := range r.fields {
+		field[f.line] = f.name == name
+	}
+	drop := func() {
+		if name != "initiator name" || !dropped || len(own) == 0 {
+			return
+		}
+		for i, k := range own {
+			e.del[k] = true
+			if i == 0 {
+				continue
+			}
+			between := true
+			for j := own[i-1] + 1; j < k; j++ {
+				_, isField := field[j]
+				between = between && !isField
+			}
+			for j := own[i-1] + 1; between && j < k; j++ {
+				e.del[j] = e.del[j] || isFabComment(e.c.lines[j].Text)
+			}
+		}
+		j := own[len(own)-1] + 1
+		for j < len(e.c.lines) && isFabComment(e.c.lines[j].Text) {
+			j++
+		}
+		if initiator, isField := field[j]; !isField || initiator {
+			for k := own[len(own)-1] + 1; k < j; k++ {
+				e.del[k] = true
+			}
+		}
+	}
+	at := -1
 	for _, f := range r.fields {
 		if name == "initiator name" && f.name != name && strings.HasPrefix(f.name, initiatorField) {
-			if at >= 0 && dropped {
-				// with the comments inside the block, which may
-				// quote its secrets
-				for k := at; k <= f.line; k++ {
-					e.del[k] = e.del[k] || k == f.line || isFabComment(e.c.lines[k].Text)
-				}
-			}
-			if at >= 0 {
+			if len(own) > 0 {
+				own = append(own, f.line)
 				at = f.line + 1
 			}
 			continue
@@ -1080,6 +1117,8 @@ func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 		if f.name != name {
 			continue
 		}
+		drop()
+		own = []int{f.line}
 		at = f.line + 1
 		dropped = !want[f.value]
 		if want[f.value] {
@@ -1088,6 +1127,7 @@ func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 			e.del[f.line] = true
 		}
 	}
+	drop()
 	if at < 0 {
 		at = r.end()
 	}

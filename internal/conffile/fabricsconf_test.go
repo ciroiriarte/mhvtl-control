@@ -832,6 +832,46 @@ func TestFabricsEditPerInitiator(t *testing.T) {
 	}
 }
 
+// TestFabricsEditInitiatorComments: a removed initiator takes the comments
+// directly after its last own line, which would be left above the next
+// initiator, but not one before a record line, between its lines or after
+// them.
+func TestFabricsEditInitiatorComments(t *testing.T) {
+	const (
+		a = "iqn.2024-01.com.example:a"
+		b = "iqn.2024-01.com.example:b"
+	)
+	ownB := "  Initiator CHAP name: b\n  Initiator CHAP secret: bbbbbbbbbbbbbbbb\n"
+	cases := []struct{ name, in, want string }{
+		{"comment after the last own line goes",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+				"  # rotated 2026-11\n  # by hand\n Initiator name: " + b + "\n" + ownB + "\n# next record\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + "\n# next record\n"},
+		{"comment after an initiator without CHAP goes, the blank line stops it",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n # a's note\n\n# next record\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n\n# next record\n"},
+		{"comment of a record line after the last own line stays",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n # custom name\n Target name: iqn.2024-01.com.example:t10\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n # custom name\n Target name: iqn.2024-01.com.example:t10\n"},
+		{"comment of a record line between the lines stays",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n # record mutual\n Target name: iqn.2024-01.com.example:t10\n" +
+				"  Initiator CHAP name: a\n  # a's secret\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,
+			"iSCSI:\niSCSI target: 10\n # record mutual\n Target name: iqn.2024-01.com.example:t10\n Initiator name: " + b + "\n" + ownB},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conf := mustFabrics(t, tc.in)
+			if err := conf.UpsertTarget(10, TargetEdit{Initiators: []string{b}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(conf.Render()); got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			mustFabrics(t, tc.want)
+		})
+	}
+}
+
 func TestFabricsEditSample(t *testing.T) {
 	sample := readFabricsSample(t)
 	const init = " Initiator name: iqn.2024-01.com.example:pbs1\n"
