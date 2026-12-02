@@ -114,6 +114,51 @@ func TestFabricsParseFull(t *testing.T) {
 
 func (r fabRecord) hasAuth(secret string) bool { return r.auth[1] == secret }
 
+// Mirrors test_per_initiator_chap.
+func TestFabricsPerInitiatorCHAP(t *testing.T) {
+	c := mustFabrics(t, "iSCSI:\n"+
+		"iSCSI target: 10\n"+
+		" CHAP name: shared\n"+
+		" CHAP secret: abcdefghijklmnop\n"+
+		" Initiator name: iqn.2024-01.com.example:a\n"+
+		"  Initiator CHAP name: a\n"+
+		"  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n"+
+		"  Initiator mutual CHAP name: vtl\n"+
+		"  Initiator mutual CHAP secret: tttttttttttttttt\n"+
+		" Initiator name: iqn.2024-01.com.example:b\n"+
+		" Initiator name: iqn.2024-01.com.example:c\n"+
+		"  initiator chap NAME: c\n"+
+		"  Initiator CHAP secret: cccccccccccccccc\n")
+	r := c.records[1]
+	if a := r.initiatorAuth(0); a[0] != "a" || a[3] != "tttttttttttttttt" {
+		t.Errorf("initiator a: %q", a)
+	}
+	if r.initiatorAuth(1) != r.auth {
+		t.Error("initiator b without lines of its own does not use the record's")
+	}
+	if a := r.initiatorAuth(2); a[1] != "cccccccccccccccc" || a[2] != "" {
+		t.Errorf("initiator c: own lines must replace the record's, mutual included: %q", a)
+	}
+	want := []InitiatorCHAP{
+		{Initiator: "iqn.2024-01.com.example:a", CHAPName: "a", HasCHAP: true, MutualCHAPName: "vtl", HasMutualCHAP: true},
+		{Initiator: "iqn.2024-01.com.example:c", CHAPName: "c", HasCHAP: true},
+	}
+	ts := c.Targets()
+	if len(ts) != 1 || !ts[0].HasCHAP || ts[0].CHAPName != "shared" || !reflect.DeepEqual(ts[0].InitiatorCHAP, want) {
+		t.Errorf("Targets() = %+v", ts)
+	}
+
+	// Only per-initiator CHAP: still a secret.
+	c = mustFabrics(t, "iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.com.example:a\n"+
+		"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n")
+	if !c.HasSecret() {
+		t.Error("HasSecret false with only an initiator's secret")
+	}
+	if ts := c.Targets(); ts[0].HasCHAP || len(ts[0].InitiatorCHAP) != 1 || !ts[0].InitiatorCHAP[0].HasCHAP {
+		t.Errorf("Targets() = %+v", ts)
+	}
+}
+
 // Mirrors test_parse_field_names_are_loose.
 func TestFabricsLooseNames(t *testing.T) {
 	c := mustFabrics(t, "iscsi:\n\tportal:\t192.0.2.1\nISCSI   TARGET: 10\n  initiator   NAME: iqn.2024-01.com.example:a\n  chap name: PBS\n  chap secret: Secret123456\n")
@@ -164,8 +209,40 @@ func TestFabricsParseErrors(t *testing.T) {
 		{"CHAP name without secret", tgt + " CHAP name: a\n", 2, "CHAP name and CHAP secret go together"},
 		{"blank in secret", tgt + " CHAP secret: a b\n", 3, "chap secret must be printable"},
 		{"NULL prefix", tgt + " CHAP name: NULLuser\n CHAP secret: abcdefghijkl\n", 3, "chap name must be printable"},
-		{"same secret both directions", tgt + " CHAP name: a\n CHAP secret: abcdefghijkl\n Mutual CHAP name: b\n Mutual CHAP secret: abcdefghijkl\n", 2, "must differ from the CHAP secret"},
+		{"same secret both directions", tgt + " CHAP name: a\n CHAP secret: abcdefghijkl\n Mutual CHAP name: b\n Mutual CHAP secret: abcdefghijkl\n", 2, "target 10: a CHAP secret is a mutual CHAP secret of target 10"},
 		{"mutual without CHAP", tgt + " Mutual CHAP name: b\n Mutual CHAP secret: abcdefghijkl\n", 2, "mutual CHAP needs CHAP"},
+		// test_chap_secret_length
+		{"11-octet CHAP secret", tgt + " CHAP name: a\n CHAP secret: abcdefghijk\n", 4, "chap secret is shorter than 12 octets (96 bits); generate one with: openssl rand -base64 12"},
+		{"11-octet mutual CHAP secret", tgt + " CHAP name: a\n CHAP secret: abcdefghijkl\n Mutual CHAP name: b\n Mutual CHAP secret: mnopqrstuvw\n", 6, "mutual chap secret is shorter than 12 octets"},
+		// test_chap_secret_one_direction
+		{"CHAP secret is another record's mutual secret", "iSCSI:\n" +
+			"iSCSI target: 10\n CHAP name: a\n CHAP secret: abcdefghijklmnop\n" +
+			"iSCSI target: 30\n CHAP name: b\n CHAP secret: 0123456789abcdef\n" +
+			" Mutual CHAP name: t\n Mutual CHAP secret: abcdefghijklmnop\n", 2, "target 10: a CHAP secret is a mutual CHAP secret of target 30"},
+		{"mutual secret is a later record's CHAP secret", "iSCSI:\n" +
+			"iSCSI target: 10\n CHAP name: a\n CHAP secret: abcdefghijklmnop\n" +
+			" Mutual CHAP name: t\n Mutual CHAP secret: 0123456789abcdef\n" +
+			"iSCSI target: 30\n CHAP name: b\n CHAP secret: 0123456789abcdef\n", 7, "target 30: a CHAP secret is a mutual CHAP secret of target 10"},
+		// test_per_initiator_chap_errors
+		{"initiator CHAP before any Initiator name", tgt + " Initiator CHAP name: a\n Initiator CHAP secret: aaaaaaaaaaaaaaaa\n", 3, "initiator chap name needs an Initiator name line before it"},
+		{"initiator CHAP name without secret", tgt + " Initiator name: iqn.2024-01.x:a\n Initiator CHAP name: a\n", 2, "target 10, initiator iqn.2024-01.x:a: CHAP name and CHAP secret go together"},
+		{"short initiator secret", tgt + " Initiator name: iqn.2024-01.x:a\n Initiator CHAP secret: aaaaaaaaaaa\n", 4, "initiator chap secret is shorter than 12 octets"},
+		{"initiator mutual CHAP without CHAP", tgt + " CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n Initiator name: iqn.2024-01.x:a\n" +
+			" Initiator mutual CHAP name: t\n Initiator mutual CHAP secret: tttttttttttttttt\n", 2, "an initiator's own credentials replace the record's; add Initiator CHAP name/secret"},
+		{"typo in initiator CHAP field", tgt + " Initiator name: iqn.2024-01.x:a\n Initiator CHAP nme: a\n", 4, "unknown iSCSI target field 'initiator chap nme'"},
+		{"one initiator with CHAP, one without", tgt + " Initiator name: iqn.2024-01.x:a\n Initiator name: iqn.2024-01.x:b\n" +
+			"  Initiator CHAP name: b\n  Initiator CHAP secret: bbbbbbbbbbbbbbbb\n", 2, "target 10: initiator iqn.2024-01.x:b has CHAP and iqn.2024-01.x:a has none; give every initiator CHAP or none"},
+		{"initiator CHAP secret is another initiator's mutual secret", "iSCSI:\n" +
+			"iSCSI target: 10\n Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+			"iSCSI target: 30\n Initiator name: iqn.2024-01.x:b\n" +
+			"  Initiator CHAP name: b\n  Initiator CHAP secret: bbbbbbbbbbbbbbbb\n" +
+			"  Initiator mutual CHAP name: t\n  Initiator mutual CHAP secret: aaaaaaaaaaaaaaaa\n", 2, "target 10: a CHAP secret is a mutual CHAP secret of target 30"},
+		{"initiator mutual secret is the record's CHAP secret", tgt + " CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n" +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+			"  Initiator mutual CHAP name: t\n  Initiator mutual CHAP secret: rrrrrrrrrrrrrrrr\n" +
+			" Initiator name: iqn.2024-01.x:b\n", 2, "target 10: a CHAP secret is a mutual CHAP secret of target 10"},
 		{"future version", "VERSION: 2\n", 1, "unsupported VERSION 2"},
 		{"field outside a record", " Portal: 1.2.3.4\n", 1, "field 'portal' outside a record"},
 		{"no colon", "iSCSI:\n Portal 1.2.3.4\n", 2, "expected 'Name: value'"},
@@ -182,10 +259,15 @@ func TestFabricsParseErrors(t *testing.T) {
 		{"target name twice", "iSCSI:\niSCSI target: 10\n Target name: iqn.2024-01.x:t\niSCSI target: 30\n Target name: iqn.2024-01.x:t\n", 4, "target name iqn.2024-01.x:t is used twice"},
 		{"mutual name alone", tgt + " CHAP name: a\n CHAP secret: abcdefghijkl\n Mutual CHAP name: b\n", 2, "mutual CHAP name and secret go together"},
 		{"secret too long", tgt + " CHAP name: a\n CHAP secret: " + long(256) + "\n", 4, "chap secret is longer than 255 bytes"},
-		{"name too long", tgt + " Target name: iqn." + long(220) + "\n", 3, "is not an iSCSI name"},
+		{"name too long", tgt + " Target name: " + fabLongIQN(224) + "\n", 3, "is not an iSCSI name"},
 		{"bare prefix name", tgt + " Initiator name: iqn.\n", 3, "is not an iSCSI name"},
-		{"bad base name", "iSCSI:\n Base name: IQN.2024-01.x\n", 2, "base name 'IQN.2024-01.x' is not an iSCSI name"},
-		{"empty base name", "iSCSI:\n Base name:\n", 2, "base name '' is not an iSCSI name"},
+		{"bad base name", "iSCSI:\n Base name: IQN.2024-01.x\n", 2, "base name 'IQN.2024-01.x' is not a lower case iqn. name"},
+		{"eui. base name", "iSCSI:\n Base name: eui.02004567a425678d\n", 2, "is not a lower case iqn. name (iqn.YYYY-MM.reversed.domain[:suffix])"},
+		{"naa. base name", "iSCSI:\n Base name: naa.52004567ba64678d\n", 2, "is not a lower case iqn. name"},
+		{"malformed iqn. base name", "iSCSI:\n Base name: iqn.2024.example\n", 2, "is not a lower case iqn. name"},
+		{"malformed eui. target name", tgt + " Target name: eui.xyz\n", 3, "target name 'eui.xyz' is not an iSCSI name (in lower case: iqn."},
+		{"invalid month in initiator name", tgt + " Initiator name: iqn.2024-13.x:y\n", 3, "is not an iSCSI name (in lower case:"},
+		{"empty base name", "iSCSI:\n Base name:\n", 2, "base name '' is not a lower case iqn. name"},
 		{"empty portal", "iSCSI:\n Portal:\n", 2, "is not ADDRESS"},
 		{"portal too long", "iSCSI:\n Portal: [" + strings.Repeat("0:", 34) + ":1]\n", 2, "is not ADDRESS"},
 		{"junk after bracket", "iSCSI:\n Portal: [2001:db8::1]x\n", 2, "is not ADDRESS"},
@@ -238,9 +320,16 @@ func TestFabricsParseAccepts(t *testing.T) {
 		"plus sign id":          "iSCSI:\niSCSI target: +5\n",
 		"longest line":          "iSCSI:\n#" + strings.Repeat("a", 1021) + "\n",
 		"longest last line":     "iSCSI:\n#" + strings.Repeat("a", 1021),
-		"longest name":          "iSCSI:\n Base name: iqn." + strings.Repeat("a", 219) + "\n",
+		"longest name":          "iSCSI:\n Base name: " + fabLongIQN(223) + "\n",
 		"longest secret":        "iSCSI:\niSCSI target: 1\n CHAP name: a\n CHAP secret: " + strings.Repeat("s", 255) + "\n",
 		"repeated base name":    "iSCSI:\n Base name: iqn.2024-01.x:a\n Base name: iqn.2024-01.x:b\n",
+		"same secret, same direction, two records": "iSCSI:\niSCSI target: 10\n CHAP name: a\n CHAP secret: abcdefghijklmnop\n" +
+			"iSCSI target: 30\n CHAP name: a\n CHAP secret: abcdefghijklmnop\n",
+		"record lines every initiator overrides are not compared": "iSCSI:\niSCSI target: 10\n CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n" +
+			" Initiator name: iqn.2024-01.x:a\n  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+			"  Initiator mutual CHAP name: t\n  Initiator mutual CHAP secret: rrrrrrrrrrrrrrrr\n",
+		"shortest secret":     "iSCSI:\niSCSI target: 1\n CHAP name: a\n CHAP secret: abcdefghijkl\n",
+		"eui. and naa. names": "iSCSI:\niSCSI target: 10\n Target name: naa.52004567ba64678d\n Initiator name: eui.02004567a425678d\n",
 	} {
 		t.Run(name, func(t *testing.T) { mustFabrics(t, in) })
 	}
@@ -269,24 +358,62 @@ func TestFabricsSecretNeverInProblem(t *testing.T) {
 	}
 }
 
+// fabLongIQN is a valid iqn. name of n bytes (n >= 24).
+func fabLongIQN(n int) string {
+	return "iqn.2024-01.com.example:" + strings.Repeat("a", n-24)
+}
+
+// Mirrors test_iscsi_names.
 func TestValidISCSIName(t *testing.T) {
-	for s, want := range map[string]bool{
-		"iqn.2024-01.com.example:pbs1":    true,
-		"eui.02004567a425678d":            true,
-		"naa.52004567ba64678d":            true,
-		"iqn.":                            false,
-		"iqn.x":                           true,
-		"IQN.2024-01.x":                   false,
-		"iqn.2024-01.X":                   false,
-		"iqn.2024-01.x/y":                 false,
-		"iqn.2024-01.x_y":                 false,
-		"iqn.2024-01.x y":                 false,
-		"foo.bar":                         false,
-		"iqn." + strings.Repeat("a", 219): true,
-		"iqn." + strings.Repeat("a", 220): false,
-	} {
-		if got := ValidISCSIName(s); got != want {
-			t.Errorf("ValidISCSIName(%q) = %v", s, got)
+	good := []string{
+		"iqn.2024-01.com.example",
+		"iqn.2024-01.com.example:pbs1",
+		"iqn.1994-05.com.redhat:5c6e2e6c8ba6",
+		"iqn.2004-10.com.ubuntu:01:abcdef:x.y-z",
+		"iqn.1991-05.com.microsoft:host.domain",
+		"iqn.2024-12.x",
+		"eui.02004567a425678d",
+		"naa.52004567ba64678d",
+		"naa.62004567ba64678d0123456789abcdef",
+		fabLongIQN(223), // RFC 7143 section 4.2.7.1: up to 223 bytes
+	}
+	bad := []string{
+		"iqn.x",
+		"iqn.2024.com.example", // no month
+		"iqn.2024-1.com.example",
+		"iqn.2024-00.com.example",
+		"iqn.2024-13.com.example",
+		"iqn.2024-01", // no naming authority
+		"iqn.2024-01.",
+		"iqn.2024-01:x",
+		"iqn.2024-01.com..example",
+		"iqn.2024-01.com.example.:x",
+		"iqn.2024-01.-com.example",
+		"iqn.2024-01.com-.example",
+		"iqn.2024-01.com.example:a/b",
+		"iqn.2024-01.com.Example", // upper case is not folded
+		"IQN.2024-01.com.example",
+		"eui.02004567A425678D",
+		"eui.02004567a425678", // 15 digits
+		"eui.02004567a425678d0",
+		"eui.02004567a425678g",
+		"eui.02004567a425678d.lib10",
+		"naa.52004567ba64678d01", // neither 16 nor 32
+		"naa.",
+		"iqm.2024-01.com.example",
+		"",
+		"iqn.2024-01.x_y",
+		"iqn.2024-01.x y",
+		fabLongIQN(224),
+	}
+	for _, s := range good {
+		if !ValidISCSIName(s) {
+			t.Errorf("ValidISCSIName(%q) = false", s)
+		}
+	}
+	for _, s := range bad {
+		if ValidISCSIName(s) {
+			t.Errorf("ValidISCSIName(%q) = true", s)
 		}
 	}
 }
@@ -323,7 +450,7 @@ func TestFabricsCheckPlan(t *testing.T) {
 		{"same name, standalone later", "iSCSI:\n Base name: " + fabBase + "\niSCSI target: 10\n Target name: " + fabBase + ".tape50\niSCSI target: 50\n", 5, "is used twice"},
 		{"base name required", "iSCSI:\niSCSI target: 10\n", 2, "Base name"},
 		{"not needed when named", "iSCSI:\niSCSI target: 10\n Target name: " + fabW10 + "\n", 0, ""},
-		{"derived name too long", "iSCSI:\n Base name: iqn." + strings.Repeat("a", 214) + "\niSCSI target: 10\n", 3, "derived name is too long or invalid"},
+		{"derived name too long", "iSCSI:\n Base name: " + fabLongIQN(218) + "\niSCSI target: 10\n", 3, "derived name is too long or invalid"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -621,6 +748,158 @@ func TestFabricsEditExisting(t *testing.T) {
 	}
 }
 
+const fabEditPerInit = "iSCSI:\n" +
+	"iSCSI target: 10\n" +
+	" CHAP name: shared\n" +
+	" CHAP secret: rrrrrrrrrrrrrrrr\n" +
+	" Initiator name: iqn.2024-01.com.example:a\n" +
+	"  Initiator CHAP name: a\n" +
+	"  # own secret\n" +
+	"  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+	"  Initiator mutual CHAP name: vtl\n" +
+	"  Initiator mutual CHAP secret: tttttttttttttttt\n" +
+	" Initiator name: iqn.2024-01.com.example:b\n" +
+	" Initiator name: iqn.2024-01.com.example:c\n" +
+	"  Initiator CHAP name: c\n" +
+	"  Initiator CHAP secret: cccccccccccccccc\n" +
+	" Mutual CHAP name: vtl\n" +
+	" Mutual CHAP secret: mmmmmmmmmmmmmmmm\n"
+
+// TestFabricsEditPerInitiator: an initiator's own CHAP lines go and stay
+// with its Initiator name line, new initiators come after them, and the
+// clears turn CHAP or mutual CHAP off for every initiator.
+func TestFabricsEditPerInitiator(t *testing.T) {
+	const (
+		a = "iqn.2024-01.com.example:a"
+		b = "iqn.2024-01.com.example:b"
+		c = "iqn.2024-01.com.example:c"
+		d = "iqn.2024-01.com.example:d"
+	)
+	ownA := "  Initiator CHAP name: a\n  # own secret\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+		"  Initiator mutual CHAP name: vtl\n  Initiator mutual CHAP secret: tttttttttttttttt\n"
+	ownC := "  Initiator CHAP name: c\n  Initiator CHAP secret: cccccccccccccccc\n"
+	r := strings.NewReplacer
+	cases := []struct {
+		name string
+		edit TargetEdit
+		want string
+	}{
+		{"initiator removed with its lines", TargetEdit{Initiators: []string{b, c}},
+			r(" Initiator name: "+a+"\n"+ownA, "").Replace(fabEditPerInit)},
+		{"last initiator removed with its lines", TargetEdit{Initiators: []string{a, b}},
+			r(" Initiator name: "+c+"\n"+ownC, "").Replace(fabEditPerInit)},
+		{"initiator added after the last one's lines", TargetEdit{Initiators: []string{a, b, c, d}},
+			r(ownC, ownC+" Initiator name: "+d+"\n").Replace(fabEditPerInit)},
+		{"last one replaced", TargetEdit{Initiators: []string{a, b, d}},
+			r(" Initiator name: "+c+"\n"+ownC, " Initiator name: "+d+"\n").Replace(fabEditPerInit)},
+		{"record CHAP rewritten, initiators' kept", TargetEdit{CHAP: &CHAPCreds{Name: "shared2", Secret: "ssssssssssssssss"},
+			MutualCHAP: &CHAPCreds{Name: "vtl", Secret: "nnnnnnnnnnnnnnnn"}},
+			r(" CHAP name: shared\n", " CHAP name: shared2\n", " CHAP secret: rrrrrrrrrrrrrrrr\n", " CHAP secret: ssssssssssssssss\n",
+				" Mutual CHAP secret: mmmmmmmmmmmmmmmm\n", " Mutual CHAP secret: nnnnnnnnnnnnnnnn\n").Replace(fabEditPerInit)},
+		{"CHAP cleared for every initiator", TargetEdit{ClearCHAP: true},
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n  # own secret\n Initiator name: " + b + "\n Initiator name: " + c + "\n"},
+		{"mutual CHAP cleared for every initiator", TargetEdit{ClearMutualCHAP: true},
+			r("  Initiator mutual CHAP name: vtl\n  Initiator mutual CHAP secret: tttttttttttttttt\n", "",
+				" Mutual CHAP name: vtl\n Mutual CHAP secret: mmmmmmmmmmmmmmmm\n", "").Replace(fabEditPerInit)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conf := mustFabrics(t, fabEditPerInit)
+			if err := conf.UpsertTarget(10, tc.edit); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(conf.Render()); got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			mustFabrics(t, tc.want)
+		})
+	}
+
+	// A new initiator falls back to the record's CHAP; without any, the
+	// edit is refused: every initiator has CHAP or none has.
+	conf := mustFabrics(t, "iSCSI:\niSCSI target: 10\n Initiator name: "+a+"\n"+ownC)
+	err := conf.UpsertTarget(10, TargetEdit{Initiators: []string{a, d}})
+	if err == nil || !strings.Contains(err.Error(), "initiator "+a+" has CHAP and "+d+" has none") {
+		t.Errorf("err = %v", err)
+	}
+	// The secrets of removed lines are gone from the file.
+	conf = mustFabrics(t, fabEditPerInit)
+	if err := conf.UpsertTarget(10, TargetEdit{ClearCHAP: true}); err != nil {
+		t.Fatal(err)
+	}
+	if conf.HasSecret() {
+		t.Error("HasSecret after clearing CHAP")
+	}
+}
+
+// TestFabricsEditInitiatorComments: a removed initiator takes the comments
+// directly after its last own line, which would be left above the next
+// initiator, but not one before a record line, between its lines or after
+// them, nor one above the next record's header.
+func TestFabricsEditInitiatorComments(t *testing.T) {
+	const (
+		a = "iqn.2024-01.com.example:a"
+		b = "iqn.2024-01.com.example:b"
+	)
+	ownB := "  Initiator CHAP name: b\n  Initiator CHAP secret: bbbbbbbbbbbbbbbb\n"
+	cases := []struct{ name, in, want string }{
+		{"comment after the last own line goes",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+				"  # rotated 2026-11\n  # by hand\n Initiator name: " + b + "\n" + ownB + "\n# next record\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + "\n# next record\n"},
+		{"comment after an initiator without CHAP goes, the blank line stops it",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n # a's note\n\n# next record\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n\n# next record\n"},
+		{"comment of a record line after the last own line stays",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n # custom name\n Target name: iqn.2024-01.com.example:t10\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n # custom name\n Target name: iqn.2024-01.com.example:t10\n"},
+		{"comment above the next record's header stays",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n# library 20: the backup library\niSCSI target: 20\n Initiator name: " + b + "\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n# library 20: the backup library\niSCSI target: 20\n Initiator name: " + b + "\n"},
+		{"comment of a record line between the lines stays",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n # record mutual\n Target name: iqn.2024-01.com.example:t10\n" +
+				"  Initiator CHAP name: a\n  # a's secret\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,
+			"iSCSI:\niSCSI target: 10\n # record mutual\n Target name: iqn.2024-01.com.example:t10\n Initiator name: " + b + "\n" + ownB},
+		{"indented comment above the next record's comment block goes",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + " Initiator name: " + a + "\n  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+				" # a1 aaaaaaaaaaaaaaaa\n# lib20\niSCSI target: 20\n Initiator name: " + b + "\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + "# lib20\niSCSI target: 20\n Initiator name: " + b + "\n"},
+		{"indented comments only above the next header go",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n # a1\n  # a2\niSCSI target: 20\n Initiator name: " + b + "\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\niSCSI target: 20\n Initiator name: " + b + "\n"},
+		{"comment directly above an own line goes, that of a record line stays",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n  Initiator CHAP name: a\n # tn\n Target name: iqn.2024-01.com.example:t10\n" +
+				"  # sec aaaaaaaaaaaaaaaa\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,
+			"iSCSI:\niSCSI target: 10\n # tn\n Target name: iqn.2024-01.com.example:t10\n Initiator name: " + b + "\n" + ownB},
+		{"comments above an own line go back to the blank line",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n  Initiator CHAP name: a\n # tn\n Target name: iqn.2024-01.com.example:t10\n" +
+				"\n  # old aaaaaaaaaaaaaaaa\n  # sec\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,
+			"iSCSI:\niSCSI target: 10\n # tn\n Target name: iqn.2024-01.com.example:t10\n\n Initiator name: " + b + "\n" + ownB},
+		{"comment above the Initiator name after a kept initiator goes",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + " # a: secret aaaaaaaaaaaaaaaa\n Initiator name: " + a +
+				"\n  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Target name: iqn.2024-01.com.example:t10\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + " Target name: iqn.2024-01.com.example:t10\n"},
+		{"comment directly after the header stays",
+			"iSCSI:\niSCSI target: 10\n # library 10\n Initiator name: " + a + "\n Initiator name: " + b + "\n",
+			"iSCSI:\niSCSI target: 10\n # library 10\n Initiator name: " + b + "\n"},
+		{"last initiator goes with the comment above it",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n # a's host\n Initiator name: " + a + "\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conf := mustFabrics(t, tc.in)
+			if err := conf.UpsertTarget(10, TargetEdit{Initiators: []string{b}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(conf.Render()); got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			mustFabrics(t, tc.want)
+		})
+	}
+}
+
 func TestFabricsEditSample(t *testing.T) {
 	sample := readFabricsSample(t)
 	const init = " Initiator name: iqn.2024-01.com.example:pbs1\n"
@@ -686,7 +965,7 @@ func TestFabricsEditRefused(t *testing.T) {
 		{"portal twice", func(c *FabricsConf) error { return c.SetISCSI([]string{"192.0.2.1", "192.0.2.1"}, nil) }, "listed twice"},
 		{"comment in value", func(c *FabricsConf) error { return c.SetISCSI([]string{"192.0.2.1 #x"}, nil) }, "starts a comment"},
 		{"newline in value", func(c *FabricsConf) error { return c.SetISCSI(nil, strp("iqn.2024-01.x:a\nFC:")) }, "control character"},
-		{"bad base name", func(c *FabricsConf) error { return c.SetISCSI(nil, strp("IQN.x")) }, "is not an iSCSI name"},
+		{"bad base name", func(c *FabricsConf) error { return c.SetISCSI(nil, strp("IQN.x")) }, "is not a lower case iqn. name"},
 		{"upper-case initiator", func(c *FabricsConf) error {
 			return c.UpsertTarget(10, TargetEdit{Initiators: []string{"IQN.2024-01.x:a"}})
 		}, "is not an iSCSI name"},
@@ -701,7 +980,14 @@ func TestFabricsEditRefused(t *testing.T) {
 		}, "needs both a name and a secret"},
 		{"same mutual secret", func(c *FabricsConf) error {
 			return c.UpsertTarget(10, TargetEdit{MutualCHAP: &CHAPCreds{Name: "m", Secret: "abcdefghijkl"}})
-		}, "must differ"},
+		}, "a CHAP secret is a mutual CHAP secret of target 10"},
+		{"short secret", func(c *FabricsConf) error {
+			return c.UpsertTarget(10, TargetEdit{CHAP: &CHAPCreds{Name: "a", Secret: "abcdefghijk"}})
+		}, "chap secret is shorter than 12 octets (96 bits)"},
+		{"mutual secret is another target's CHAP secret", func(c *FabricsConf) error {
+			return c.UpsertTarget(50, TargetEdit{CHAP: &CHAPCreds{Name: "a", Secret: "zyxwvutsrqpo"},
+				MutualCHAP: &CHAPCreds{Name: "m", Secret: "abcdefghijkl"}})
+		}, "target 10: a CHAP secret is a mutual CHAP secret of target 50"},
 		{"mutual without CHAP", func(c *FabricsConf) error {
 			return c.UpsertTarget(50, TargetEdit{MutualCHAP: &CHAPCreds{Name: "m", Secret: "mnopqrstuvwx"}})
 		}, "mutual CHAP needs CHAP"},
@@ -730,6 +1016,13 @@ func TestFabricsEditRefused(t *testing.T) {
 			if c.Writable() != nil {
 				t.Errorf("model left with problems: %v", c.Problems)
 			}
+			// Only checkDirections' refusal is marked Direction.
+			var refused *EditRefusedError
+			isRefused := errors.As(err, &refused)
+			direction := strings.Contains(tc.msg, "mutual CHAP secret of target")
+			if isRefused && (refused.Direction != direction || refused.AnyDirection != direction) || direction && !isRefused {
+				t.Errorf("refused %v, Direction %v, want %v", isRefused, isRefused && refused.Direction, direction)
+			}
 		})
 	}
 
@@ -737,6 +1030,14 @@ func TestFabricsEditRefused(t *testing.T) {
 	c := mustFabrics(t, fabEditBase+" Target name: iqn.2024-01.x:t\n")
 	if err := c.UpsertTarget(10, TargetEdit{TargetName: strp("iqn.2024-01.x:t")}); err == nil || !strings.Contains(err.Error(), "is used twice") {
 		t.Errorf("duplicate target name: %v", err)
+	}
+	// With a direction problem after it, the refusal is per the first
+	// problem, but AnyDirection is set.
+	c = mustFabrics(t, fabEditBase+" Target name: iqn.2024-01.x:t\n")
+	var refused *EditRefusedError
+	err := c.UpsertTarget(10, TargetEdit{TargetName: strp("iqn.2024-01.x:t"), MutualCHAP: &CHAPCreds{Name: "m", Secret: "abcdefghijkl"}})
+	if !errors.As(err, &refused) || refused.Direction || !refused.AnyDirection || !strings.Contains(err.Error(), "is used twice") {
+		t.Errorf("duplicate target name and direction: %v %+v", err, refused)
 	}
 	// A target needs an iSCSI record.
 	c = mustFabrics(t, "VERSION: 1\n")
@@ -820,6 +1121,50 @@ func TestRedactFabricsAnySpace(t *testing.T) {
 		}
 		if s := FabricsSecrets([]byte(in)); len(s) == 0 || s[0] != "OLDSECRET11" {
 			t.Errorf("sep %q: FabricsSecrets = %q", sep, s)
+		}
+	}
+}
+
+// TestRedactFabricsInitiatorSecrets: the per-initiator secret lines of
+// fabrics.conf(5) are masked like the record's, in any case and spacing,
+// commented out or not, in the redaction, the secrets list, the diff and
+// MaskFileLine's input.
+func TestRedactFabricsInitiatorSecrets(t *testing.T) {
+	for _, line := range []string{
+		"  Initiator CHAP secret: OLDSECRET11xx",
+		"  Initiator mutual CHAP secret: OLDSECRET11xx",
+		"\tinitiator  MUTUAL\vchap secret:OLDSECRET11xx # c",
+		"#  Initiator CHAP secret: OLDSECRET11xx",
+		" Initiator CHAP secret OLDSECRET11xx",
+		" InitiatorCHAPsecret: OLDSECRET11xx",
+	} {
+		in := "iSCSI target: 10\n Initiator name: iqn.2024-01.com.example:a\n" + line + "\n"
+		if got := string(RedactFabrics([]byte(in))); strings.Contains(got, "OLDSECRET11") || !strings.Contains(got, SecretMask) {
+			t.Errorf("%q: not masked: %q", line, got)
+		}
+		if s := FabricsSecrets([]byte(in)); len(s) == 0 || !strings.HasPrefix(s[0], "OLDSECRET11xx") {
+			t.Errorf("%q: FabricsSecrets = %q", line, s)
+		}
+		if d := FabricsDiff(nil, []byte(in)); strings.Contains(d, "OLDSECRET11") {
+			t.Errorf("%q: diff shows the secret: %q", line, d)
+		}
+		if got := MaskFileLine(line, FabricsSecrets([]byte(in))); strings.Contains(got, "OLDSECRET11") {
+			t.Errorf("%q: MaskFileLine = %q", line, got)
+		}
+	}
+	// A malformed line is reported under the canonical name.
+	for line, want := range map[string]string{
+		"  Initiator CHAP secret hunter2:":        "initiator chap secret",
+		"  Initiator mutual CHAP secret hunter2:": "initiator mutual chap secret",
+	} {
+		c := ParseFabricsConf([]byte("iSCSI:\niSCSI target: 10\n Initiator name: iqn.2024-01.com.example:a\n" + line + "\n"))
+		if len(c.Problems) == 0 {
+			t.Errorf("%q: no problem", line)
+		}
+		for _, p := range c.Problems {
+			if strings.Contains(p.Msg, "hunter2") || !strings.Contains(p.Msg, want) {
+				t.Errorf("%q: problem %q", line, p.Msg)
+			}
 		}
 	}
 }

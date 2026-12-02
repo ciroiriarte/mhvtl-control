@@ -1877,10 +1877,16 @@
   }
 
   // chapText is a target's CHAP state for display: on with the user name,
-  // or off. A secret is never part of it.
-  function chapText(on, name, label) {
-    if (!on) { return label + ": off"; }
-    return label + ": on" + (name ? " (" + String(name) + ")" : "");
+  // or off. own is how many initiators have CHAP lines of their own (edited
+  // by hand), which they use instead of the record's: with the record's
+  // off, CHAP is still on for them ("per initiator"). A secret is never
+  // part of it.
+  function chapText(on, name, label, own) {
+    own = coerceNumber(own);
+    if (!on) { return label + (own > 0 ? ": per initiator (" + own + ")" : ": off"); }
+    var s = label + ": on" + (name ? " (" + String(name) + ")" : "");
+    if (own > 0) { s += "; " + own + (own === 1 ? " initiator has its own" : " initiators have their own"); }
+    return s;
   }
 
   // iscsiRows lists one row per device.conf library and standalone drive
@@ -1924,10 +1930,17 @@
       r.wwn = String(t.wwn || "");
       r.targetName = String(t.target_name || "");
       r.initiators = coerceArray(t.initiators).map(String);
-      r.chap = chapText(!!t.chap, t.chap_name, "CHAP");
-      r.mutualChap = chapText(!!t.mutual_chap, t.mutual_chap_name, "Mutual CHAP");
-      // The dialog's prefill: the non-secret fields only.
-      r.target = { target_name: r.targetName, initiators: r.initiators.slice(), chap: !!t.chap, mutual_chap: !!t.mutual_chap };
+      // Initiators with CHAP lines of their own (edited by hand) use those,
+      // not the record's.
+      var own = coerceArray(t.initiator_chap);
+      var ownChap = own.filter(function (o) { return o && o.chap; }).length;
+      var ownMutual = own.filter(function (o) { return o && o.mutual_chap; }).length;
+      r.chap = chapText(!!t.chap, t.chap_name, "CHAP", ownChap);
+      r.mutualChap = chapText(!!t.mutual_chap, t.mutual_chap_name, "Mutual CHAP", ownMutual);
+      // The dialog's prefill: the non-secret fields only. CHAP is on when
+      // the record or any initiator has it, so that it can be removed.
+      r.target = { target_name: r.targetName, initiators: r.initiators.slice(),
+        chap: !!t.chap || ownChap > 0, mutual_chap: !!t.mutual_chap || ownMutual > 0 };
       if (live) {
         var l = r.wwn ? live[r.wwn] : null;
         r.present = !!l;

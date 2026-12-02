@@ -439,10 +439,13 @@ func TestISCSIBindInvalid(t *testing.T) {
 		{"bad target name", map[string]any{"library": 10, "target_name": "nope"}, 422, "target_name"},
 		{"chap without secret", map[string]any{"library": 30, "chap": map[string]string{"name": "a"}}, 422, "chap"},
 		{"mutual same secret", map[string]any{"library": 30, "chap": map[string]string{"name": "a", "secret": "Same-secret-01"},
-			"mutual_chap": map[string]string{"name": "m", "secret": "Same-secret-01"}}, 422, "mutual_chap"},
+			"mutual_chap": map[string]string{"name": "m", "secret": "Same-secret-01"}}, 422, ""},
 		{"mutual only, chap stored", map[string]any{"library": 10, "mutual_chap": map[string]string{"name": "m", "secret": chapSecret}}, 422, "chap"},
 		{"chap set and cleared", map[string]any{"library": 10, "clear_chap": true, "chap": map[string]string{"name": "a", "secret": "abcdefghijkl"}}, 422, "chap"},
 		{"blank in secret", map[string]any{"library": 30, "chap": map[string]string{"name": "a", "secret": "Leaky Secret9"}}, 422, "chap"},
+		{"short secret", map[string]any{"library": 30, "chap": map[string]string{"name": "a", "secret": "abcdefghijk"}}, 422, "chap"},
+		{"short mutual secret", map[string]any{"library": 30, "chap": map[string]string{"name": "a", "secret": "abcdefghijkl"},
+			"mutual_chap": map[string]string{"name": "m", "secret": "mnopqrstuvw"}}, 422, "mutual_chap"},
 		{"negative library", map[string]any{"library": -1, "initiators": []string{pbsIQN}}, 400, ""},
 		{"no library", map[string]any{"initiators": []string{pbsIQN}}, 400, ""},
 	} {
@@ -455,6 +458,80 @@ func TestISCSIBindInvalid(t *testing.T) {
 	}
 	if n := len(e.fabricsReqs()); n != 0 {
 		t.Errorf("%d helper requests", n)
+	}
+}
+
+const (
+	initSecret   = "Init1-secret-0001"
+	initMutual   = "Init1-mutual-0001"
+	init2Secret  = "Init2-secret-0002"
+	pbs2IQN      = "iqn.2024-01.com.example:pbs2"
+	fabricsPerIn = "VERSION: 1\n\niSCSI:\n Portal: 192.0.2.10:3260\n Base name: " + baseName + "\n\n" +
+		"iSCSI target: 10\n" +
+		" Initiator name: " + pbsIQN + "\n" +
+		"  Initiator CHAP name: pbs1\n" +
+		"  Initiator CHAP secret: " + initSecret + "\n" +
+		"  Initiator mutual CHAP name: vtl1\n" +
+		"  Initiator mutual CHAP secret: " + initMutual + "\n" +
+		" Initiator name: " + pbs2IQN + "\n" +
+		"  Initiator CHAP name: pbs2\n" +
+		"  Initiator CHAP secret: " + init2Secret + "\n"
+)
+
+// TestISCSIPerInitiatorCHAP: an initiator's own CHAP lines show in GET
+// config as booleans (and names with a token), never their secrets, and
+// previews mask them.
+func TestISCSIPerInitiatorCHAP(t *testing.T) {
+	e := iscsiEnv(t, fabricsPerIn, "reload", nil)
+	rec := e.call(http.MethodGet, "/api/v1/transports/iscsi/config", nil)
+	noSecrets(t, "GET config", rec.Body.String(), initSecret, initMutual, init2Secret)
+	got := decodeBody[iscsiConfigDTO](t, rec)
+	want := []iscsiInitiatorCHAPDTO{
+		{Initiator: pbsIQN, CHAP: true, CHAPName: "pbs1", MutualCHAP: true, MutualCHAPName: "vtl1"},
+		{Initiator: pbs2IQN, CHAP: true, CHAPName: "pbs2"},
+	}
+	if len(got.Targets) != 1 || got.Targets[0].CHAP || !reflect.DeepEqual(got.Targets[0].InitiatorCHAP, want) || len(got.Problems) != 0 {
+		t.Errorf("config = %+v", got)
+	}
+
+	anon := iscsiEnv(t, fabricsPerIn, "reload", func(c *Config) { c.Token = "" })
+	rec = anon.call(http.MethodGet, "/api/v1/transports/iscsi/config", nil)
+	if b := rec.Body.String(); strings.Contains(b, "chap_name") || strings.Contains(b, "pbs1") || !strings.Contains(b, `"initiator_chap"`) {
+		t.Errorf("without a token: %s", b)
+	}
+
+	// Removing an initiator removes its lines; the diff masks the secret.
+	rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 10, "initiators": []string{pbsIQN}, "dry_run": true})
+	noSecrets(t, "remove pbs2", rec.Body.String(), initSecret, initMutual, init2Secret)
+	if d := decodeBody[iscsiWriteDTO](t, rec).Diff; rec.Code != http.StatusOK ||
+		!strings.Contains(d, "-  Initiator CHAP secret: ********\n") || !strings.Contains(d, "- Initiator name: "+pbs2IQN) {
+		t.Errorf("remove pbs2: %d %s", rec.Code, rec.Body)
+	}
+	// Clearing CHAP removes every initiator's lines.
+	rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 10, "clear_chap": true, "dry_run": true})
+	noSecrets(t, "clear chap", rec.Body.String(), initSecret, initMutual, init2Secret)
+	if d := decodeBody[iscsiWriteDTO](t, rec).Diff; rec.Code != http.StatusOK || strings.Count(d, "Initiator CHAP secret: ********") != 2 ||
+		!strings.Contains(d, "-  Initiator mutual CHAP secret: ********") {
+		t.Errorf("clear chap: %d %s", rec.Code, rec.Body)
+	}
+	// A new initiator without CHAP of its own, and no record CHAP to fall
+	// back to: refused on initiators.
+	rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 10,
+		"initiators": []string{pbsIQN, pbs2IQN, "iqn.2024-01.com.example:pbs3"}, "dry_run": true})
+	if body := decodeBody[fieldErrBody](t, rec); rec.Code != http.StatusUnprocessableEntity || body.Error.Field != "initiators" ||
+		!strings.Contains(body.Error.Message, "has CHAP and iqn.2024-01.com.example:pbs3 has none") {
+		t.Errorf("initiator without CHAP: %d %s", rec.Code, rec.Body)
+	}
+	for msg, want := range map[string]string{
+		"target 10, initiator " + pbsIQN + ": CHAP name and CHAP secret go together": "",
+		"initiator chap secret is shorter than 12 octets":                            "",
+		"target 10: initiator a has CHAP and b has none":                             "initiators",
+		"chap secret is shorter than 12 octets":                                      "chap",
+		"mutual chap secret is shorter than 12 octets":                               "mutual_chap",
+	} {
+		if f := fieldOf(msg, []string{"library", "initiators", "target_name", "chap", "mutual_chap"}); f != want {
+			t.Errorf("fieldOf(%q) = %q, want %q", msg, f, want)
+		}
 	}
 }
 
@@ -1090,6 +1167,146 @@ func TestISCSISecretPair(t *testing.T) {
 		"chap": map[string]string{"name": "pbs", "secret": "New-chap-0123"}, "dry_run": true})
 	if rec.Code != http.StatusOK {
 		t.Errorf("chap alone without mutual stored: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// TestISCSIDirectionRefused: a bind refused because the secret it sends
+// is a stored secret of the other direction elsewhere (RFC 7143 section
+// 9.2.1) answers a fixed message naming no other target or initiator,
+// never the secret, with the field it sent (none when it sent both), and
+// logs a generic line to the journal; nothing reaches the helper. When
+// another problem comes first, the answer is that problem's, and the line
+// is still logged. A bind that sends no secret gets a fixed message of
+// its own, also naming no target, and is logged too.
+func TestISCSIDirectionRefused(t *testing.T) {
+	var buf bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&buf)
+	for _, c := range []struct {
+		name, msg, sent string
+		body            map[string]any
+		field           string
+	}{
+		{"chap equal to another target's mutual", directionMsg, "sent chap,", map[string]any{"library": 30,
+			"chap": map[string]string{"name": "a", "secret": mutualSecret}}, "chap"},
+		{"mutual equal to another target's chap", directionMsg, "sent chap and mutual_chap,", map[string]any{"library": 30,
+			"chap":        map[string]string{"name": "a", "secret": "Fresh-chap-0001"},
+			"mutual_chap": map[string]string{"name": "m", "secret": chapSecret}}, ""},
+		{"one secret sent as both", "chap and mutual_chap must have different secrets", "sent chap and mutual_chap,", map[string]any{"library": 30,
+			"chap":        map[string]string{"name": "a", "secret": mutualSecret},
+			"mutual_chap": map[string]string{"name": "m", "secret": mutualSecret}}, ""},
+	} {
+		for _, dry := range []bool{true, false} {
+			buf.Reset()
+			e := iscsiEnv(t, fabricsSample, "reload", nil)
+			c.body["dry_run"] = dry
+			rec := e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", c.body)
+			got := decodeBody[fieldErrBody](t, rec).Error
+			if rec.Code != http.StatusUnprocessableEntity || got.Field != c.field || !strings.Contains(got.Message, c.msg) {
+				t.Errorf("%s dry run %v: %d %s, want 422 field %q", c.name, dry, rec.Code, rec.Body, c.field)
+			}
+			if strings.Contains(got.Message, "10") || strings.Contains(got.Message, "target ") || strings.Contains(got.Message, pbsIQN) {
+				t.Errorf("%s: message names another target or initiator: %s", c.name, got.Message)
+			}
+			noSecrets(t, c.name, rec.Body.String(), "Fresh-chap-0001")
+			if n := len(e.fabricsReqs()); n != 0 {
+				t.Errorf("%s: %d helper requests", c.name, n)
+			}
+			logged := buf.String()
+			want := fmt.Sprintf(": a CHAP secret is already used for the other direction (%s dry run %v)", c.sent, dry)
+			if !strings.Contains(logged, "bind of 30 refused for API client ") || !strings.Contains(logged, want) {
+				t.Errorf("%s: log lacks %q:\n%s", c.name, want, logged)
+			}
+			noSecrets(t, c.name+" log", logged, "Fresh-chap-0001")
+			if strings.Contains(logged, "target 10") || strings.Contains(logged, pbsIQN) {
+				t.Errorf("%s: log names another target or initiator:\n%s", c.name, logged)
+			}
+		}
+	}
+
+	// A duplicate Target name comes first: its answer, the line logged.
+	const t10 = "iqn.2026-11.lan.example:t10"
+	buf.Reset()
+	e := iscsiEnv(t, strings.Replace(fabricsSample, " CHAP name: pbs\n", " Target name: "+t10+"\n CHAP name: pbs\n", 1), "reload", nil)
+	rec := e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": true,
+		"target_name": t10, "chap": map[string]string{"name": "a", "secret": mutualSecret}})
+	got := decodeBody[fieldErrBody](t, rec).Error
+	if rec.Code != http.StatusUnprocessableEntity || strings.Contains(got.Message, directionMsg) || !strings.Contains(got.Message, "used twice") {
+		t.Errorf("duplicate name first: %d %s", rec.Code, rec.Body)
+	}
+	noSecrets(t, "duplicate name first", rec.Body.String())
+	if !strings.Contains(buf.String(), "bind of 30 refused for API client") {
+		t.Errorf("duplicate name first: not logged:\n%s", buf.String())
+	}
+	// A refusal for anything else logs nothing.
+	buf.Reset()
+	rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": true, "target_name": t10})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("duplicate name alone: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(buf.String(), "other direction") {
+		t.Errorf("duplicate name alone logged:\n%s", buf.String())
+	}
+
+	// A bind that sends no secret but adds an initiator without CHAP of
+	// its own makes target 30's stored CHAP secret, equal to target 10's
+	// mutual one, used. That record secret may have been set by an
+	// earlier bind, uncompared: the answer names no target and no secret,
+	// and the refusal is logged.
+	const ownSecret = "Own-initiator-0123"
+	unused := strings.Replace(fabricsSample, " Initiator name: iqn.2024-01.com.example:bareos\n",
+		" Initiator name: iqn.2024-01.com.example:bareos\n Initiator CHAP name: bareos\n Initiator CHAP secret: "+ownSecret+
+			"\n CHAP name: a\n CHAP secret: "+mutualSecret+"\n", 1)
+	for _, dry := range []bool{true, false} {
+		buf.Reset()
+		e = iscsiEnv(t, unused, "reload", nil)
+		rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": dry,
+			"initiators": []string{"iqn.2024-01.com.example:bareos", "iqn.2024-01.com.example:new"}})
+		got = decodeBody[fieldErrBody](t, rec).Error
+		if rec.Code != http.StatusUnprocessableEntity || got.Field != "initiators" || !strings.Contains(got.Message, directionNoSecretMsg) ||
+			!strings.Contains(got.Message, "set different record CHAP and mutual CHAP secrets") {
+			t.Errorf("no secret sent, dry run %v: %d %s, want 422 field initiators", dry, rec.Code, rec.Body)
+		}
+		if strings.Contains(got.Message, "target") || strings.Contains(got.Message, "10") || strings.Contains(got.Message, "30") {
+			t.Errorf("no secret sent: message names a target: %s", got.Message)
+		}
+		noSecrets(t, "no secret sent", rec.Body.String(), ownSecret)
+		logged := buf.String()
+		want := fmt.Sprintf(": a CHAP secret is already used for the other direction (sent no secret, dry run %v)", dry)
+		if strings.Count(logged, "other direction") != 1 || !strings.Contains(logged, "bind of 30 refused for API client ") || !strings.Contains(logged, want) {
+			t.Errorf("no secret sent: want one log line with %q:\n%s", want, logged)
+		}
+		if strings.Contains(logged, "target 10") {
+			t.Errorf("no secret sent: log names another target:\n%s", logged)
+		}
+		noSecrets(t, "no secret sent log", logged, ownSecret)
+		if n := len(e.fabricsReqs()); n != 0 {
+			t.Errorf("no secret sent: %d helper requests", n)
+		}
+	}
+
+	// No secret sent and a duplicate Target name first: that problem's
+	// answer, the line logged as "sent no secret".
+	for _, dry := range []bool{true, false} {
+		buf.Reset()
+		e = iscsiEnv(t, strings.Replace(unused, " CHAP name: pbs\n", " Target name: "+t10+"\n CHAP name: pbs\n", 1), "reload", nil)
+		rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": dry, "target_name": t10,
+			"initiators": []string{"iqn.2024-01.com.example:bareos", "iqn.2024-01.com.example:new"}})
+		got = decodeBody[fieldErrBody](t, rec).Error
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got.Message, "used twice") ||
+			strings.Contains(got.Message, directionNoSecretMsg) || strings.Contains(got.Message, "target 10") || strings.Contains(got.Message, "target 30") {
+			t.Errorf("no secret sent, duplicate name first, dry run %v: %d %s", dry, rec.Code, rec.Body)
+		}
+		noSecrets(t, "no secret sent, duplicate name first", rec.Body.String(), ownSecret)
+		logged := buf.String()
+		want := fmt.Sprintf(": a CHAP secret is already used for the other direction (sent no secret, dry run %v)", dry)
+		if strings.Count(logged, "other direction") != 1 || !strings.Contains(logged, "bind of 30 refused for API client ") || !strings.Contains(logged, want) {
+			t.Errorf("no secret sent, duplicate name first: want one log line with %q:\n%s", want, logged)
+		}
+		noSecrets(t, "no secret sent, duplicate name first log", logged, ownSecret)
+		if strings.Contains(logged, "target 10") {
+			t.Errorf("no secret sent, duplicate name first: log names another target:\n%s", logged)
+		}
 	}
 }
 

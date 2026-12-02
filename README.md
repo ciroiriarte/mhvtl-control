@@ -547,10 +547,20 @@ mhvtl-control edits that file and has `mhvtl-fabrics.service` apply it; it
 never writes configfs itself. These are writes, so they need what the
 configuration editor needs (see [Turn writes on](#turn-writes-on)).
 
+mhvtl-control reads `fabrics.conf` with the rules of mhVTL's RFC 7143
+changes (fully validated iSCSI names, an `iqn.` Base name, per-initiator
+CHAP lines, secrets of at least 12 octets, no secret used in both
+directions). mhVTL versions without them accept files these rules refuse,
+which the API then lists as problems, and refuse `Initiator CHAP` lines;
+the API never writes those lines itself.
+
 - `GET /api/v1/transports/iscsi/config`: the file as parsed: the portals, the
   base name, and per exported library its initiators, target name and
   derived IQN (`wwn`), whether CHAP and mutual CHAP are set, and the
-  `device.conf` device. Secrets are never returned, and without
+  `device.conf` device. `initiator_chap` lists the initiators with
+  `Initiator CHAP` lines of their own, which replace the record's CHAP and
+  mutual CHAP for them (left out when there are none; such lines are
+  edited by hand). Secrets are never returned, and without
   `-api-token`, when any local user can read the route, neither are the
   CHAP names (`chap_name`, `mutual_chap_name`), nor a quoted field name in
   a problem's message that mentions CHAP or a secret (a CHAP name run into
@@ -576,7 +586,16 @@ configuration editor needs (see [Turn writes on](#turn-writes-on)).
   "chap": {"name": "...", "secret": "..."}}`: export a library (or a
   standalone drive) to the initiators listed, or change its record. Also
   `target_name`, `mutual_chap`, `clear_chap` and `clear_mutual_chap`. A
-  field left out stays as it is, CHAP included.
+  field left out stays as it is, CHAP included. `chap` and `mutual_chap`
+  set the record's credentials, used by the initiators without lines of
+  their own; an initiator's own lines stay, and go when the initiator is
+  removed from `initiators`. `clear_chap` turns CHAP off for the target,
+  removing every initiator's own lines too (LIO authenticates all
+  initiators of a target or none), and `clear_mutual_chap` likewise
+  removes every mutual CHAP line. Secrets must have 12 to 255 octets (RFC
+  7143 section 9.2.1 asks for 96 random bits); generate one with
+  `openssl rand -base64 12` (16 characters, the most the Windows
+  initiator accepts).
 - `POST /api/v1/transports/iscsi/unbind` `{"library": 10}`: stop exporting it.
 
 Each takes `"dry_run": true` to see the change first: the diff of
@@ -627,13 +646,28 @@ nothing is written. A change that leaves the file as
 it is answers `"result": "unchanged"`, except a bind that sends a CHAP or
 mutual CHAP secret: it always goes to the helper, and its diff shows the
 secret line removed and added, so the answer is the same whether or not the
-secret sent is the one stored. `fabrics.conf(5)` requires the mutual CHAP
-secret to differ from the CHAP secret; so that this never compares a secret
-sent with one stored, a bind that sets one of the two on a target where the
-other is set must send both (`chap` and `mutual_chap`), or
-`clear_mutual_chap`, and is otherwise refused (422) whatever the values. A
-bind with `"initiators": []` is refused: a record without an initiator
-exports nothing; use unbind.
+secret sent is the one stored. `fabrics.conf(5)` forbids a CHAP secret
+that is a mutual CHAP secret; so that this never compares a secret sent
+with the other one of the same record, a bind that sets one of the two on
+a target where the other is set must send both (`chap` and
+`mutual_chap`), or `clear_mutual_chap`, and is otherwise refused (422)
+whatever the values. That covers only the record's own pair. The rule
+also holds across records and initiators, the initiators of the same
+record included, so a bind is refused (422, "a CHAP secret is already used
+for the other direction") when the secret it sends is a secret of the
+other direction stored elsewhere: that refusal answers one equality guess
+against a stored secret per request. It does not say where the secret is
+stored, and the daemon logs each such refusal to the journal: the client's
+address, the library, which secrets the request sent and whether it was a
+dry run, never a secret or where the other one is stored. A bind that
+sends no secret can still make a stored CHAP secret one of the other
+direction: an initiator added without CHAP of its own uses the record's,
+which an earlier bind may have set without it being compared. It is
+refused (422, field `initiators`, "a CHAP secret of this record would
+then also be used for the other direction"), which also answers one
+equality guess, against that record secret set earlier; it names no
+target and is logged the same way. A bind with `"initiators": []` is
+refused: a record without an initiator exports nothing; use unbind.
 
 The helper writes `fabrics.conf` mode 0600 (it may hold CHAP secrets), keeps
 the previous copy for rollback (only the latest: a successful apply removes

@@ -5,6 +5,11 @@ package conffile
 // (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L350-L462),
 // the planner fab_plan
 // (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L537-L611).
+// The iSCSI name and CHAP rules (per-initiator credentials, secrets of 12
+// octets or more, no secret in both directions) follow mhVTL's branch
+// feat/fabrics-rfc7143, which mhVTL master does not have yet: master's
+// mhvtl-fabrics refuses "Initiator CHAP" lines, and accepts what these
+// rules refuse.
 
 import (
 	"fmt"
@@ -22,6 +27,7 @@ import (
 const (
 	fabNameMax       = 224
 	fabSecretMax     = 256
+	fabSecretMin     = 12 // FAB_SECRET_MIN, upstream branch feat/fabrics-rfc7143
 	fabAddrMax       = 64
 	fabMaxPortals    = 16
 	fabMaxInitiators = 32
@@ -42,8 +48,13 @@ const (
 	fabBad
 )
 
-// chapFields are the CHAP field names in fab_auth order.
+// chapFields are the CHAP field names in fab_auth order. Each also comes
+// as "initiator " and the name: the credentials of the Initiator name line
+// before it (upstream branch feat/fabrics-rfc7143, fabrics.conf(5)).
 var chapFields = [4]string{"chap name", "chap secret", "mutual chap name", "mutual chap secret"}
+
+// initiatorField is the prefix of the per-initiator CHAP field names.
+const initiatorField = "initiator "
 
 // fabCanonical is the spelling of each field in fabrics.conf(5), used for
 // lines an edit adds.
@@ -88,6 +99,9 @@ type fabRecord struct {
 	initiators []string    // target
 	wwn        string      // target: Target name
 	auth       [4]string   // target: chapFields values
+	// target: per initiator, its "Initiator CHAP ..." values; when all
+	// four are empty the initiator uses auth (fab_initiator_auth)
+	initAuth [][4]string
 }
 
 // FabricsConf is a lossless fabrics.conf. Parsing never fails; every line
@@ -104,7 +118,27 @@ type FabricsConf struct {
 	lines    []Line
 	records  []fabRecord
 	Problems []Problem
+	// direction is the problem of checkDirections among Problems, if any.
+	direction *Problem
 }
+
+// EditRefusedError is the error of an edit whose result would have a
+// problem. Error() quotes the first problem as before. Direction is set
+// when that problem is checkDirections': a CHAP secret that is also a
+// mutual CHAP secret. Its message names the other target, which a write
+// that sent the secret must not be told (the API answers a message of its
+// own). AnyDirection is set when checkDirections' problem is among the
+// result's problems, first or not.
+type EditRefusedError struct {
+	Problem                 Problem
+	Direction, AnyDirection bool
+}
+
+func (e *EditRefusedError) Error() string {
+	return "edit refused, the result would have " + e.Problem.Error()
+}
+
+func (e *EditRefusedError) Unwrap() error { return e.Problem }
 
 // ParseFabricsConf parses fabrics.conf.
 func ParseFabricsConf(data []byte) *FabricsConf {
@@ -247,20 +281,79 @@ func parseFabID(s string) (int64, bool) {
 	return v, s != "" && strings.TrimRightFunc(rest, isCSpace) == "" && v >= 0
 }
 
-// ValidISCSIName is fab_valid_iscsi_name
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L104-L123):
-// an iqn., eui. or naa. name of 5 to 223 bytes, of lower-case letters,
-// digits, '.', '-' and ':' only.
+// fabIQNFormat and fabNameFormat are IQN_FORMAT and NAME_FORMAT of
+// mhVTL's usr/fabrics_conf.c, the forms its name errors quote.
+const (
+	fabIQNFormat  = "iqn.YYYY-MM.reversed.domain[:suffix]"
+	fabNameFormat = "in lower case: " + fabIQNFormat + ", eui. and 16 hex digits, or naa. and 16 or 32 hex digits"
+)
+
+// ValidISCSIName is fab_valid_iscsi_name of mhVTL's usr/fabrics_conf.c
+// (upstream branch feat/fabrics-rfc7143): an iSCSI name of RFC 7143
+// section 4.2.7 (https://www.rfc-editor.org/rfc/rfc7143#section-4.2.7) of
+// at most 223 bytes, of lower-case letters, digits, '.', '-' and ':' only
+// (the ASCII subset RFC 3722 stringprep leaves; upper case is refused, not
+// folded), and either "iqn." with a valid date and naming authority
+// (validIQN), "eui." and 16 hex digits (section 4.2.7.5) or "naa." and 16
+// or 32 hex digits (section 4.2.7.6).
 func ValidISCSIName(s string) bool {
-	if !strings.HasPrefix(s, "iqn.") && !strings.HasPrefix(s, "eui.") && !strings.HasPrefix(s, "naa.") {
-		return false
-	}
-	if len(s) > fabNameMax-1 || len(s) <= 4 {
+	if len(s) > fabNameMax-1 {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == ':') {
+			return false
+		}
+	}
+	switch {
+	case strings.HasPrefix(s, "iqn."):
+		return validIQN(s[4:])
+	case strings.HasPrefix(s, "eui."):
+		return hexTail(s[4:], 16)
+	case strings.HasPrefix(s, "naa."):
+		return hexTail(s[4:], 16) || hexTail(s[4:], 32)
+	}
+	return false
+}
+
+// hexTail is hex_tail: s is n lower-case hex digits.
+func hexTail(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if !(s[i] >= '0' && s[i] <= '9' || s[i] >= 'a' && s[i] <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// validIQN is valid_iqn on what follows "iqn.": "yyyy-mm." with a month 01
+// to 12, then a reversed domain name up to the first ':' or the end, of
+// dot-separated labels that are not empty and neither start nor end with
+// '-' (RFC 3720 section 3.2.6.3.1,
+// https://www.rfc-editor.org/rfc/rfc3720#section-3.2.6.3.1). The suffix
+// after the ':' is free.
+func validIQN(c string) bool {
+	if len(c) < 8 || c[4] != '-' || c[7] != '.' {
+		return false
+	}
+	for i := 0; i < 7; i++ {
+		if i != 4 && !(c[i] >= '0' && c[i] <= '9') {
+			return false
+		}
+	}
+	if m := int(c[5]-'0')*10 + int(c[6]-'0'); m < 1 || m > 12 {
+		return false
+	}
+	domain := c[8:]
+	if k := strings.IndexByte(domain, ':'); k >= 0 {
+		domain = domain[:k]
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if label == "" || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 	}
@@ -373,9 +466,10 @@ func (r *fabRecord) iscsiField(name, value string) string {
 		r.portals = append(r.portals, p)
 	case "base name":
 		// copy_value cannot fail on a valid name: it is shorter than
-		// FAB_NAME_MAX.
-		if !ValidISCSIName(value) {
-			return fmt.Sprintf("base name '%s' is not an iSCSI name", value)
+		// FAB_NAME_MAX. ".lib<ID>" is appended to it, which only an
+		// iqn. name can take: eui. and naa. names have a fixed length.
+		if !strings.HasPrefix(value, "iqn.") || !ValidISCSIName(value) {
+			return fmt.Sprintf("base name '%s' is not a lower case iqn. name (%s)", value, fabIQNFormat)
 		}
 		r.baseName = value
 	default:
@@ -391,7 +485,7 @@ func (r *fabRecord) targetField(name, value string) string {
 	switch name {
 	case "initiator name":
 		if !ValidISCSIName(value) {
-			return fmt.Sprintf("initiator name '%s' is not an iSCSI name (lower case iqn., eui. or naa.)", value)
+			return fmt.Sprintf("initiator name '%s' is not an iSCSI name (%s)", value, fabNameFormat)
 		}
 		for _, i := range r.initiators {
 			if i == value {
@@ -402,52 +496,154 @@ func (r *fabRecord) targetField(name, value string) string {
 			return fmt.Sprintf("more than %d initiators", fabMaxInitiators)
 		}
 		r.initiators = append(r.initiators, value)
+		r.initAuth = append(r.initAuth, [4]string{})
 		return ""
 	case "target name":
 		if !ValidISCSIName(value) {
-			return fmt.Sprintf("target name '%s' is not an iSCSI name", value)
+			return fmt.Sprintf("target name '%s' is not an iSCSI name (%s)", value, fabNameFormat)
 		}
 		r.wwn = value
 		return ""
 	}
+	// "Initiator CHAP name:" etc. belong to the Initiator name above.
+	field := strings.TrimPrefix(name, initiatorField)
 	for k, f := range chapFields {
-		if name != f {
+		if field != f {
 			continue
 		}
+		dst := &r.auth
+		if field != name {
+			if len(r.initiators) == 0 {
+				return fmt.Sprintf("%s needs an Initiator name line before it", name)
+			}
+			dst = &r.initAuth[len(r.initAuth)-1]
+		}
 		if !validCHAP(value) {
-			return fmt.Sprintf("%s must be printable, without blanks, and not start with NULL", f)
+			return fmt.Sprintf("%s must be printable, without blanks, and not start with NULL", name)
+		}
+		// RFC 7143 section 9.2.1: 96 bits or more
+		// (https://www.rfc-editor.org/rfc/rfc7143#section-9.2.1)
+		if strings.Contains(field, "secret") && len(value) < fabSecretMin {
+			return fmt.Sprintf("%s is shorter than %d octets (96 bits); generate one with: openssl rand -base64 12", name, fabSecretMin)
 		}
 		if len(value) >= fabSecretMax {
-			return fmt.Sprintf("%s is longer than %d bytes", f, fabSecretMax-1)
+			return fmt.Sprintf("%s is longer than %d bytes", name, fabSecretMax-1)
 		}
-		r.auth[k] = value
+		dst[k] = value
 		return ""
 	}
 	return fmt.Sprintf("unknown iSCSI target field '%s'", name)
 }
 
-// checkTarget is check_target
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L321-L348).
+func authSet(a [4]string) bool { return a != [4]string{} }
+
+// authAt is auth_at: the record's CHAP values (k < 0) or initiator k's.
+func (r *fabRecord) authAt(k int) [4]string {
+	if k < 0 {
+		return r.auth
+	}
+	return r.initAuth[k]
+}
+
+// initiatorAuth is fab_initiator_auth: initiator i's own CHAP values, else
+// the record's.
+func (r *fabRecord) initiatorAuth(i int) [4]string {
+	if authSet(r.initAuth[i]) {
+		return r.initAuth[i]
+	}
+	return r.auth
+}
+
+// recordAuthUsed is record_auth_used: some initiator falls back to the
+// record's CHAP values, or the record has no initiator.
+func (r *fabRecord) recordAuthUsed() bool {
+	for _, a := range r.initAuth {
+		if !authSet(a) {
+			return true
+		}
+	}
+	return len(r.initiators) == 0
+}
+
+// checkTarget is check_target and check_auth of mhVTL's
+// usr/fabrics_conf.c (upstream branch feat/fabrics-rfc7143): the record's
+// and each initiator's CHAP values are complete, and every initiator has
+// CHAP, its own or the record's, or none has (LIO turns authentication on
+// per target portal group).
 func (r *fabRecord) checkTarget() string {
-	a := r.auth
-	switch {
-	case (a[0] != "") != (a[1] != ""):
-		return fmt.Sprintf("target %d: CHAP name and CHAP secret go together", r.id)
-	case (a[2] != "") != (a[3] != ""):
-		return fmt.Sprintf("target %d: mutual CHAP name and secret go together", r.id)
-	case a[2] != "" && a[0] == "":
-		return fmt.Sprintf("target %d: mutual CHAP needs CHAP", r.id)
-	case a[3] != "" && a[1] == a[3]:
-		// RFC 7143 section 9.2.1: the two directions use different secrets
-		return fmt.Sprintf("target %d: mutual CHAP secret must differ from the CHAP secret", r.id)
+	for k := -1; k < len(r.initiators); k++ {
+		a, what := r.authAt(k), ""
+		switch {
+		case (a[0] != "") != (a[1] != ""):
+			what = "CHAP name and CHAP secret go together"
+		case (a[2] != "") != (a[3] != ""):
+			what = "mutual CHAP name and secret go together"
+		case a[2] != "" && a[0] == "" && k < 0:
+			what = "mutual CHAP needs CHAP"
+		case a[2] != "" && a[0] == "":
+			what = "an initiator's own credentials replace the record's; add Initiator CHAP name/secret"
+		}
+		switch {
+		case what == "":
+		case k < 0:
+			return fmt.Sprintf("target %d: %s", r.id, what)
+		default:
+			return fmt.Sprintf("target %d, initiator %s: %s", r.id, r.initiators[k], what)
+		}
+	}
+	for k := 1; k < len(r.initiators); k++ {
+		has := r.initiatorAuth(k)[0] != ""
+		if has == (r.initiatorAuth(0)[0] != "") {
+			continue
+		}
+		with, without := 0, k
+		if has {
+			with, without = k, 0
+		}
+		return fmt.Sprintf("target %d: initiator %s has CHAP and %s has none; give every initiator CHAP or none",
+			r.id, r.initiators[with], r.initiators[without])
 	}
 	return ""
+}
+
+// checkDirections is check_directions: RFC 7143 section 9.2.1
+// (https://www.rfc-editor.org/rfc/rfc7143#section-9.2.1) forbids a secret
+// that authenticates initiators (a CHAP secret) to be configured to
+// authenticate a target (a mutual CHAP secret), in any record or for any
+// initiator. Record values no initiator falls back to are not compared.
+// It returns the problem and the header line of the record it is on.
+func (c *FabricsConf) checkDirections() (string, int) {
+	for i := range c.records {
+		a := &c.records[i]
+		if a.kind != fabTarget {
+			continue
+		}
+		for k := -1; k < len(a.initiators); k++ {
+			if k < 0 && !a.recordAuthUsed() || a.authAt(k)[1] == "" {
+				continue
+			}
+			for j := range c.records {
+				b := &c.records[j]
+				if b.kind != fabTarget {
+					continue
+				}
+				for l := -1; l < len(b.initiators); l++ {
+					if l < 0 && !b.recordAuthUsed() || a.authAt(k)[1] != b.authAt(l)[3] {
+						continue
+					}
+					return fmt.Sprintf("target %d: a CHAP secret is a mutual CHAP secret of target %d; one secret must not authenticate both initiators and targets",
+						a.id, b.id), a.header
+				}
+			}
+		}
+	}
+	return "", 0
 }
 
 // index rebuilds the records from the lines, as fab_conf_parse reads them
 // (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L350-L462).
 func (c *FabricsConf) index() {
-	c.records, c.Problems = nil, nil
+	c.records, c.Problems, c.direction = nil, nil, nil
 	problem := func(i int, format string, a ...any) {
 		c.Problems = append(c.Problems, Problem{Line: i + 1, Msg: fmt.Sprintf(format, a...)})
 	}
@@ -563,6 +759,11 @@ func (c *FabricsConf) index() {
 			first = t.header
 		}
 	}
+	if msg, line := c.checkDirections(); msg != "" {
+		problem(line, "%s", msg)
+		p := c.Problems[len(c.Problems)-1]
+		c.direction = &p
+	}
 	if first >= 0 && iscsi < 0 {
 		problem(first, "iSCSI target records need an iSCSI record")
 	}
@@ -592,12 +793,26 @@ func (c *FabricsConf) ISCSI() (portals []string, baseName string, present bool) 
 }
 
 // FabricsTarget is one "iSCSI target:" record. CHAP secrets are not part of
-// the read model.
+// the read model. The CHAP fields are the record's, which the initiators
+// without lines of their own use; InitiatorCHAP lists the others, in file
+// order (nil when there are none).
 type FabricsTarget struct {
 	ID             int
 	Line           int // 1-based line of the record header
 	Initiators     []string
 	TargetName     string // "" when the name is derived from the Base name
+	CHAPName       string
+	HasCHAP        bool
+	MutualCHAPName string
+	HasMutualCHAP  bool
+	InitiatorCHAP  []InitiatorCHAP
+}
+
+// InitiatorCHAP is the CHAP state of an initiator with "Initiator CHAP"
+// lines of its own, which replace the record's for it, mutual CHAP
+// included. Names only, never secrets.
+type InitiatorCHAP struct {
+	Initiator      string
 	CHAPName       string
 	HasCHAP        bool
 	MutualCHAPName string
@@ -612,7 +827,7 @@ func (c *FabricsConf) Targets() []FabricsTarget {
 		if r.kind != fabTarget {
 			continue
 		}
-		out = append(out, FabricsTarget{
+		t := FabricsTarget{
 			ID:             int(r.id),
 			Line:           r.header + 1,
 			Initiators:     append([]string(nil), r.initiators...),
@@ -621,18 +836,34 @@ func (c *FabricsConf) Targets() []FabricsTarget {
 			HasCHAP:        r.auth[0] != "" && r.auth[1] != "",
 			MutualCHAPName: r.auth[2],
 			HasMutualCHAP:  r.auth[2] != "" && r.auth[3] != "",
-		})
+		}
+		for k, a := range r.initAuth {
+			if authSet(a) {
+				t.InitiatorCHAP = append(t.InitiatorCHAP, InitiatorCHAP{
+					Initiator: r.initiators[k],
+					CHAPName:  a[0], HasCHAP: a[0] != "" && a[1] != "",
+					MutualCHAPName: a[2], HasMutualCHAP: a[2] != "" && a[3] != "",
+				})
+			}
+		}
+		out = append(out, t)
 	}
 	return out
 }
 
-// HasSecret reports a CHAP or mutual CHAP secret in any target: upstream
+// HasSecret reports a CHAP or mutual CHAP secret in any target, the
+// record's or an initiator's: upstream
 // then refuses the file unless it is mode 0600 (has_secret,
 // https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L312-L313).
 func (c *FabricsConf) HasSecret() bool {
 	for _, r := range c.records {
-		if r.kind == fabTarget && (r.auth[1] != "" || r.auth[3] != "") {
-			return true
+		if r.kind != fabTarget {
+			continue
+		}
+		for k := -1; k < len(r.initiators); k++ {
+			if a := r.authAt(k); a[1] != "" || a[3] != "" {
+				return true
+			}
 		}
 	}
 	return false
@@ -712,10 +943,11 @@ func (c *FabricsConf) edit(f func(e *fabEdit) error) error {
 	e.apply()
 	c.index()
 	if len(c.Problems) > 0 {
-		p := c.Problems[0]
+		refused := &EditRefusedError{Problem: c.Problems[0], AnyDirection: c.direction != nil}
+		refused.Direction = c.direction != nil && *c.direction == refused.Problem
 		c.lines = old
 		c.index()
-		return fmt.Errorf("fabrics.conf: edit refused, the result would have %w", p)
+		return fmt.Errorf("fabrics.conf: %w", refused)
 	}
 	return nil
 }
@@ -818,24 +1050,112 @@ func (r *fabRecord) end() int {
 
 // setMulti makes the record's lines of a repeatable field hold values: the
 // lines of values that stay are kept with their comments, the others go,
-// and new values are added after the field's last line.
+// and new values are added after the field's last line. For "initiator
+// name", the "Initiator CHAP ..." lines after an Initiator name line, up
+// to the next one, are that initiator's (fab_conf_parse attaches them to
+// the nearest Initiator name above, record lines between them
+// notwithstanding): they stay and go with it, and new initiators are added
+// after the last initiator's lines. A removed initiator also takes the
+// comment lines between two of its own lines with no other field between
+// them, and those directly above one of its own lines, which may quote its
+// secrets; and those directly after its last own line when the end of the
+// file, a blank line or an Initiator name of the record follows them. A
+// comment between two initiators goes when either of them is removed: the
+// file format cannot tell which one it describes, and it may quote the
+// removed one's secret. A comment run directly under the record header
+// stays: it is the record's own comment block. A comment directly above a
+// record line such as a Target name, between or after the initiator's
+// lines, belongs to that line and stays. Before the next
+// record's header, only that header's comment block stays (leadingStart,
+// from the first comment in column 0): the indented comments above it
+// follow the removed initiator's last line and go.
 func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 	want := map[string]bool{}
 	for _, v := range values {
 		want[v] = true
 	}
+	// own are the lines of the initiator being read, in order, the
+	// Initiator name line first; field marks every field line, true for
+	// an Initiator name.
+	var own []int
+	dropped := false
+	field := map[int]bool{}
+	for _, f := range r.fields {
+		field[f.line] = f.name == name
+	}
+	drop := func() {
+		if name != "initiator name" || !dropped || len(own) == 0 {
+			return
+		}
+		for i, k := range own {
+			e.del[k] = true
+			if i == 0 {
+				j := k
+				for j > 0 && isFabComment(e.c.lines[j-1].Text) {
+					j--
+				}
+				for top := j; j < k && top-1 != r.header; j++ {
+					e.del[j] = true
+				}
+				continue
+			}
+			between := true
+			for j := own[i-1] + 1; j < k; j++ {
+				_, isField := field[j]
+				between = between && !isField
+			}
+			for j := own[i-1] + 1; between && j < k; j++ {
+				e.del[j] = e.del[j] || isFabComment(e.c.lines[j].Text)
+			}
+			for j := k - 1; j > own[i-1] && isFabComment(e.c.lines[j].Text); j-- {
+				e.del[j] = true
+			}
+		}
+		last := own[len(own)-1]
+		j := last + 1
+		for j < len(e.c.lines) && isFabComment(e.c.lines[j].Text) {
+			j++
+		}
+		// What follows the comments: the end of the file, a blank line or
+		// an Initiator name of this record, and they all go. Before a
+		// record line they stay. Before anything else, such as the next
+		// record's header, its comment block (leadingStart) stays and the
+		// indented comments above that block go.
+		to := last + 1
+		_, isField := field[j]
+		switch {
+		case j == len(e.c.lines) || strings.TrimSpace(e.c.lines[j].Text) == "" || field[j]:
+			to = j
+		case !isField:
+			to = max(e.c.leadingStart(j), last+1)
+		}
+		for k := last + 1; k < to; k++ {
+			e.del[k] = true
+		}
+	}
 	at := -1
 	for _, f := range r.fields {
+		if name == "initiator name" && f.name != name && strings.HasPrefix(f.name, initiatorField) {
+			if len(own) > 0 {
+				own = append(own, f.line)
+				at = f.line + 1
+			}
+			continue
+		}
 		if f.name != name {
 			continue
 		}
+		drop()
+		own = []int{f.line}
 		at = f.line + 1
+		dropped = !want[f.value]
 		if want[f.value] {
 			delete(want, f.value)
 		} else {
 			e.del[f.line] = true
 		}
 	}
+	drop()
 	if at < 0 {
 		at = r.end()
 	}
@@ -883,12 +1203,17 @@ func (e *fabEdit) appendRecord(texts []string) {
 }
 
 // leadingStart is the first line of the comment block right above a
-// header, with no blank line between (the header itself when there is
-// none).
+// header, with no blank line between: from the first comment of that run
+// that starts in column 0 (the header itself when there is none). An
+// indented comment before it is the previous record's, below its last
+// line.
 func (c *FabricsConf) leadingStart(header int) int {
 	k := header
 	for k > 0 && isFabComment(c.lines[k-1].Text) {
 		k--
+	}
+	for k < header && fabIndent(c.lines[k].Text) > 0 {
+		k++
 	}
 	return k
 }
@@ -946,8 +1271,14 @@ func (c *FabricsConf) SetISCSI(portals []string, baseName *string) error {
 
 // UpsertTarget edits the "iSCSI target:" record of a device.conf ID, or
 // appends a new one. Field lines it does not change stay as they are, with
-// their comments. Clearing CHAP also clears mutual CHAP, which upstream
-// does not accept alone. A new target needs an iSCSI record (SetISCSI) to
+// their comments. CHAP and MutualCHAP set the record's credentials, which
+// the initiators without "Initiator CHAP" lines of their own use; an
+// initiator's own lines stay, and go when the initiator is removed.
+// ClearCHAP turns CHAP off for the target: it removes the record's CHAP
+// and mutual CHAP lines (upstream does not accept mutual CHAP alone) and
+// every initiator's own ones, since LIO authenticates all initiators of a
+// target or none. ClearMutualCHAP likewise removes every mutual CHAP line
+// of the record, the initiators' included. A new target needs an iSCSI record (SetISCSI) to
 // be valid. Errors as for SetISCSI; a CHAP change and a clear of the same
 // thing in one edit is an error.
 func (c *FabricsConf) UpsertTarget(id int, te TargetEdit) error {
@@ -1001,6 +1332,7 @@ func (c *FabricsConf) UpsertTarget(id int, te TargetEdit) error {
 		case te.ClearCHAP:
 			for _, f := range chapFields {
 				e.setSingle(r, f, "")
+				e.setSingle(r, initiatorField+f, "")
 			}
 		case te.CHAP != nil:
 			e.setSingle(r, "chap name", te.CHAP.Name)
@@ -1008,8 +1340,10 @@ func (c *FabricsConf) UpsertTarget(id int, te TargetEdit) error {
 		}
 		switch {
 		case te.ClearMutualCHAP:
-			e.setSingle(r, "mutual chap name", "")
-			e.setSingle(r, "mutual chap secret", "")
+			for _, f := range chapFields[2:] {
+				e.setSingle(r, f, "")
+				e.setSingle(r, initiatorField+f, "")
+			}
 		case te.MutualCHAP != nil:
 			e.setSingle(r, "mutual chap name", te.MutualCHAP.Name)
 			e.setSingle(r, "mutual chap secret", te.MutualCHAP.Secret)
@@ -1316,33 +1650,41 @@ func MaskSecrets(s string, secrets []string) string {
 	return s
 }
 
-// fabSecretField matches the start of a line naming a CHAP or mutual CHAP
-// secret, commented out or not, in any case and spacing. Before and between
-// the words
-// it takes any isspace() byte, since split_field collapses them all to one
-// blank (" CHAP\vsecret:" is a CHAP secret to mhvtl-fabrics).
-var fabSecretField = regexp.MustCompile(`^[ \t\v\f\r#]*(?i:(?:mutual[ \t\v\f\r]*)?chap[ \t\v\f\r]*secret)`)
+// fabSecretField matches the start of a line naming a secret, commented out
+// or not, in any case and spacing: "CHAP secret", "Mutual CHAP secret" and
+// their per-initiator forms "Initiator CHAP secret" and "Initiator mutual
+// CHAP secret". Before and between the words it takes any isspace() byte,
+// since split_field collapses them all to one blank (" CHAP\vsecret:" is a
+// CHAP secret to mhvtl-fabrics), or none, which masks more than upstream
+// reads as a secret.
+var fabSecretField = regexp.MustCompile(`^[ \t\v\f\r#]*(?i:(?:initiator[ \t\v\f\r]*)?(?:mutual[ \t\v\f\r]*)?chap[ \t\v\f\r]*secret)`)
 
-// shownName is the field name a Problem shows: the canonical "chap secret"
-// or "mutual chap secret" for a name fabSecretField matches, which may hold
-// the start of a secret, else the name.
+// shownName is the field name a Problem shows: the canonical secret field
+// name for a name fabSecretField matches, which may hold the start of a
+// secret, else the name.
 func shownName(name string) string {
 	m := fabSecretField.FindStringIndex(name)
 	if m == nil {
 		return name
 	}
-	if strings.Contains(strings.ToLower(name[:m[1]]), "mutual") {
-		return chapFields[3]
+	head := strings.ToLower(name[:m[1]])
+	shown := chapFields[1]
+	if strings.Contains(head, "mutual") {
+		shown = chapFields[3]
 	}
-	return chapFields[1]
+	if strings.Contains(head, "initiator") {
+		shown = "initiator " + shown
+	}
+	return shown
 }
 
 // clearFields are the fields whose values GET /transports/iscsi/config
 // shows as they are, and that a client sets: the record headers (by their
 // column-1 names) and the indented fields other than the secrets.
 var clearFields = map[bool]map[string]bool{
-	true:  {"version": true, "iscsi": true, "iscsi target": true},
-	false: {"portal": true, "base name": true, "initiator name": true, "target name": true, "chap name": true, "mutual chap name": true},
+	true: {"version": true, "iscsi": true, "iscsi target": true},
+	false: {"portal": true, "base name": true, "initiator name": true, "target name": true, "chap name": true, "mutual chap name": true,
+		"initiator chap name": true, "initiator mutual chap name": true},
 }
 
 // clearValueSpan locates the value of line when it is one of clearFields;
@@ -1412,11 +1754,11 @@ func FabricsClearValues(data []byte) []string {
 	return out
 }
 
-// RedactFabrics returns data with the value of every CHAP secret and
-// Mutual CHAP secret line replaced by "********", every other byte as it
+// RedactFabrics returns data with the value of every secret line (CHAP,
+// mutual CHAP, and their Initiator forms) replaced by "********", every other byte as it
 // was. It works on any text, parseable or not, for audit diffs and
 // previews. A line counts as a secret line when it starts (after blanks
-// and '#') with "CHAP secret" or "Mutual CHAP secret" in any case, so a
+// and '#') with a secret field name (fabSecretField) in any case, so a
 // commented-out secret and a mistyped one ("CHAP secret abc", no colon) are
 // masked too. Everything after the name and its ':' is masked, a trailing
 // comment included: in a file being fixed the "comment" may be the tail of

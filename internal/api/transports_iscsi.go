@@ -60,6 +60,20 @@ type iscsiTargetDTO struct {
 	MutualCHAP     bool            `json:"mutual_chap"`
 	MutualCHAPName string          `json:"mutual_chap_name,omitempty"`
 	Device         *iscsiDeviceDTO `json:"device"`
+	// InitiatorCHAP lists the initiators with "Initiator CHAP" lines of
+	// their own, which replace the record's CHAP and mutual CHAP above for
+	// them; left out when there are none. They are edited by hand only.
+	InitiatorCHAP []iscsiInitiatorCHAPDTO `json:"initiator_chap,omitempty"`
+}
+
+// iscsiInitiatorCHAPDTO is an initiator's own CHAP state, as booleans and,
+// with an API token, names.
+type iscsiInitiatorCHAPDTO struct {
+	Initiator      string `json:"initiator"`
+	CHAP           bool   `json:"chap"`
+	CHAPName       string `json:"chap_name,omitempty"`
+	MutualCHAP     bool   `json:"mutual_chap"`
+	MutualCHAPName string `json:"mutual_chap_name,omitempty"`
 }
 
 // iscsiProblemDTO is one problem of fabrics.conf. Kind "parse" is a line
@@ -331,6 +345,13 @@ func (s *Server) handleISCSIConfig(w http.ResponseWriter, _ *http.Request) {
 		if s.cfg.Token != "" {
 			dto.CHAPName, dto.MutualCHAPName = t.CHAPName, t.MutualCHAPName
 		}
+		for _, ic := range t.InitiatorCHAP {
+			i := iscsiInitiatorCHAPDTO{Initiator: ic.Initiator, CHAP: ic.HasCHAP, MutualCHAP: ic.HasMutualCHAP}
+			if s.cfg.Token != "" {
+				i.CHAPName, i.MutualCHAPName = ic.CHAPName, ic.MutualCHAPName
+			}
+			dto.InitiatorCHAP = append(dto.InitiatorCHAP, i)
+		}
 		out.Targets = append(out.Targets, dto)
 	}
 	ps, kind := f.conf.Problems, "parse"
@@ -452,12 +473,26 @@ type fabricsInvalid struct {
 	status      int
 	code, field string
 	msg         string
+	// fieldSet: field is final, also when empty; fabricsWrite does not
+	// derive one from msg (fieldOf).
+	fieldSet bool
 }
 
 // fieldKeywords attribute a conffile message to a request field, first
 // match wins: "mutual chap" before "chap", "base name" before "target
 // name" (CheckPlan's "no Target name and the iSCSI record no Base name").
+// An initiator's own CHAP lines ("target 10, initiator <name>: ...",
+// "initiator chap secret ...") are no request field: a request cannot set
+// them, so their messages name none rather than the record's chap. A
+// record whose initiators have CHAP of their own refuses a new initiator
+// without it ("initiator <a> has CHAP and <b> has none"): initiators.
+// A bind refused for a secret used for both directions does not get here:
+// directionRefused answers it with a message and field of its own.
 var fieldKeywords = []struct{ word, field string }{
+	{"has chap and", "initiators"},
+	{", initiator ", ""},
+	{"initiator chap", ""},
+	{"initiator mutual chap", ""},
 	{"mutual chap", "mutual_chap"},
 	{"chap", "chap"},
 	{"base name", "base_name"},
@@ -604,8 +639,8 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !bound && len(req.Initiators) == 0 {
-			return &fabricsInvalid{http.StatusUnprocessableEntity, apply.ErrInvalid, "initiators",
-				fmt.Sprintf("library %d is not bound yet: initiators needs at least one initiator name", id)}
+			return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, field: "initiators",
+				msg: fmt.Sprintf("library %d is not bound yet: initiators needs at least one initiator name", id)}
 		}
 		if _, _, present := f.conf.ISCSI(); !present {
 			if err := f.conf.SetISCSI(nil, nil); err != nil {
@@ -617,6 +652,12 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 			CHAP: req.CHAP.creds(), ClearCHAP: req.ClearCHAP,
 			MutualCHAP: req.MutualCHAP.creds(), ClearMutualCHAP: req.ClearMutualCHAP,
 		})
+		if refused := (*conffile.EditRefusedError)(nil); errors.As(err, &refused) && refused.AnyDirection {
+			logDirectionRefused(r, id, req)
+			if refused.Direction {
+				return directionRefused(req)
+			}
+		}
 		if err != nil {
 			return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, msg: err.Error()}
 		}
@@ -624,26 +665,107 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// directionMsg answers a bind refused because a CHAP secret would also be
+// a mutual CHAP secret (RFC 7143 section 9.2.1,
+// https://www.rfc-editor.org/rfc/rfc7143#section-9.2.1; fabrics.conf(5)).
+// Unlike the parser's message it names no target and no initiator: the
+// refusal tells the client that a secret it sent equals a stored secret of
+// the other direction, and naming where that secret is stored would tell
+// more.
+const directionMsg = "a CHAP secret is already used for the other direction; use a different secret"
+
+// directionNoSecretMsg answers a bind that sent no secret, refused because
+// its initiators make a stored CHAP secret one of the other direction (an
+// initiator added without CHAP of its own uses the record's). It names no
+// target either: an earlier bind may have set that record secret without
+// it being compared, so naming the target holding the other secret would
+// answer an equality guess in two steps.
+const directionNoSecretMsg = "a CHAP secret of this record would then also be used for the other direction; " +
+	"give the new initiators CHAP of their own or set different record CHAP and mutual CHAP secrets"
+
+// directionRefused is the refusal of a bind whose first problem is a CHAP
+// secret that is also a mutual CHAP secret. Its field is the secret the
+// request sent, when it sent one only; with both it names no field, as
+// choosing one would tell which direction the stored secret is for. A
+// request that sends one secret as both its CHAP and its mutual CHAP
+// secret is refused for that alone, which compares nothing stored; its
+// message does not quote the parser's either, which may name another
+// target holding the same secret. A request that sent no secret is
+// answered directionNoSecretMsg, field initiators: only they can have made
+// a stored secret one of the other direction. That refusal also answers
+// one equality guess, against a record secret an earlier bind set without
+// it being compared.
+func directionRefused(req iscsiBindRequest) *fabricsInvalid {
+	field, msg := "", fabricsConfName+": "+directionMsg
+	switch {
+	case req.CHAP == nil && req.MutualCHAP == nil:
+		field, msg = "initiators", fabricsConfName+": "+directionNoSecretMsg
+	case req.CHAP != nil && req.MutualCHAP != nil && req.CHAP.Secret == req.MutualCHAP.Secret:
+		msg = "chap and mutual_chap must have different secrets: one secret must not authenticate both initiators and targets"
+	case req.CHAP != nil && req.MutualCHAP == nil:
+		field = "chap"
+	case req.MutualCHAP != nil && req.CHAP == nil:
+		field = "mutual_chap"
+	}
+	return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid,
+		field: field, fieldSet: true, msg: msg}
+}
+
+// logDirectionRefused logs to the journal a bind refused while its result
+// has a CHAP secret that is also a mutual CHAP secret, whether that is the
+// problem answered or a later one: such a refusal answers an equality
+// guess against a stored secret. The line says who asked, the library or
+// drive bound, which secrets the request sent and whether it was a dry
+// run; never a secret, the parser's message or where the other secret is
+// stored. A bind that sent no secret is logged too: the record secret it
+// makes used may have been set by an earlier bind, uncompared.
+func logDirectionRefused(r *http.Request, id int, req iscsiBindRequest) {
+	sent := "no secret"
+	switch {
+	case req.CHAP != nil && req.MutualCHAP != nil:
+		sent = "chap and mutual_chap"
+	case req.CHAP != nil:
+		sent = "chap"
+	case req.MutualCHAP != nil:
+		sent = "mutual_chap"
+	}
+	log.Printf("transports/iscsi: bind of %d refused for API client %s: a CHAP secret is already used for the other direction (sent %s, dry run %v)",
+		id, r.RemoteAddr, sent, req.DryRun)
+}
+
 // secretPair refuses a bind that sets one CHAP secret of a target whose
 // other-direction secret is stored, without sending that one too.
-// fabrics.conf(5) requires the mutual CHAP secret to differ from the CHAP
-// secret (check_target,
-// https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L321-L348),
+// fabrics.conf(5) forbids a CHAP secret that is a mutual CHAP secret (RFC
+// 7143 section 9.2.1, https://www.rfc-editor.org/rfc/rfc7143#section-9.2.1),
 // so such a bind would be refused exactly when the secret sent equals the
 // stored one: a dry run would tell the client a stored secret. The refusal
 // depends only on which fields the request sends, so the two secrets are
 // compared only when both come in the same request. Clearing mutual CHAP,
 // or CHAP with it, compares nothing.
+//
+// This covers only the record's own CHAP and mutual CHAP pair.
+// mhvtl-fabrics (upstream branch feat/fabrics-rfc7143) compares every CHAP
+// secret with every mutual CHAP secret of the file: other records' and
+// every initiator's own, the initiators of this very record included. So a
+// bind is also refused when the secret it sends equals one of those. That
+// refusal (directionRefused) still answers one equality guess per request
+// against a stored secret of the other direction, though it does not say
+// where that secret is stored, and the journal logs it
+// (logDirectionRefused); no
+// check that depends only on the fields sent can rule it out without
+// refusing every secret while any record or initiator has mutual CHAP.
+// Secrets now have at least 12 octets, which bounds the guess, and the
+// client holds the API token, with which it can replace any secret.
 func secretPair(req iscsiBindRequest, t conffile.FabricsTarget) *fabricsInvalid {
 	if req.ClearCHAP {
 		return nil
 	}
 	switch {
 	case req.CHAP != nil && req.MutualCHAP == nil && !req.ClearMutualCHAP && t.HasMutualCHAP:
-		return &fabricsInvalid{http.StatusUnprocessableEntity, apply.ErrInvalid, "mutual_chap", fmt.Sprintf(
+		return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, field: "mutual_chap", msg: fmt.Sprintf(
 			"library %d has mutual CHAP: send both CHAP secrets when changing either while mutual CHAP is set (chap and mutual_chap), or set clear_mutual_chap", t.ID)}
 	case req.MutualCHAP != nil && req.CHAP == nil && t.HasCHAP:
-		return &fabricsInvalid{http.StatusUnprocessableEntity, apply.ErrInvalid, "chap", fmt.Sprintf(
+		return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, field: "chap", msg: fmt.Sprintf(
 			"library %d has CHAP: send both CHAP secrets when setting mutual CHAP (chap and mutual_chap)", t.ID)}
 	}
 	return nil
@@ -772,7 +894,7 @@ func (s *Server) fabricsWrite(w http.ResponseWriter, r *http.Request, q fabricsW
 		}
 	}
 	if inv := edit(f); inv != nil {
-		if inv.field == "" && inv.code == apply.ErrInvalid {
+		if inv.field == "" && !inv.fieldSet && inv.code == apply.ErrInvalid {
 			inv.field = fieldOf(inv.msg, q.fields)
 		}
 		refuse(inv)
