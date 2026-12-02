@@ -473,9 +473,9 @@ type fabricsInvalid struct {
 	status      int
 	code, field string
 	msg         string
-	// audit, when set, is the file the edit was refused for, sent to the
-	// helper so that the refusal lands in its audit log (auditRefused).
-	audit []byte
+	// fieldSet: field is final, also when empty; fabricsWrite does not
+	// derive one from msg (fieldOf).
+	fieldSet bool
 }
 
 // fieldKeywords attribute a conffile message to a request field, first
@@ -639,7 +639,8 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !bound && len(req.Initiators) == 0 {
-			return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, field: "initiators", msg: fmt.Sprintf("library %d is not bound yet: initiators needs at least one initiator name", id)}
+			return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, field: "initiators",
+				msg: fmt.Sprintf("library %d is not bound yet: initiators needs at least one initiator name", id)}
 		}
 		if _, _, present := f.conf.ISCSI(); !present {
 			if err := f.conf.SetISCSI(nil, nil); err != nil {
@@ -651,8 +652,11 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 			CHAP: req.CHAP.creds(), ClearCHAP: req.ClearCHAP,
 			MutualCHAP: req.MutualCHAP.creds(), ClearMutualCHAP: req.ClearMutualCHAP,
 		})
-		if refused := (*conffile.EditRefusedError)(nil); errors.As(err, &refused) && refused.Direction {
-			return directionRefused(req, refused.Result)
+		if refused := (*conffile.EditRefusedError)(nil); errors.As(err, &refused) && refused.AnyDirection {
+			logDirectionRefused(r, id, req)
+			if refused.Direction {
+				return directionRefused(req)
+			}
 		}
 		if err != nil {
 			return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, msg: err.Error()}
@@ -670,54 +674,47 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 // more.
 const directionMsg = "a CHAP secret is already used for the other direction; use a different secret"
 
-// directionRefused is the refusal of a bind whose result has a CHAP secret
-// that is also a mutual CHAP secret. Its field is the secret the request
-// sent, when it sent one only; with both or none it names no field, as
-// choosing one would tell which direction the stored secret is for. The
-// refused file goes to the helper's audit log (auditRefused). A request
-// that sends one secret as both its CHAP and its mutual CHAP secret is
-// refused for that alone, which compares nothing stored, and is not
-// audited; its message does not quote the parser's either, which may
-// name another target holding the same secret.
-func directionRefused(req iscsiBindRequest, result []byte) *fabricsInvalid {
-	if req.CHAP != nil && req.MutualCHAP != nil && req.CHAP.Secret == req.MutualCHAP.Secret {
-		return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, field: "mutual_chap",
-			msg: "chap and mutual_chap must have different secrets: one secret must not authenticate both initiators and targets"}
-	}
-	field := ""
+// directionRefused is the refusal of a bind whose first problem is a CHAP
+// secret that is also a mutual CHAP secret. Its field is the secret the
+// request sent, when it sent one only; with both or none it names no
+// field, as choosing one would tell which direction the stored secret is
+// for. A request that sends one secret as both its CHAP and its mutual
+// CHAP secret is refused for that alone, which compares nothing stored;
+// its message does not quote the parser's either, which may name another
+// target holding the same secret.
+func directionRefused(req iscsiBindRequest) *fabricsInvalid {
+	field, msg := "", fabricsConfName+": "+directionMsg
 	switch {
+	case req.CHAP != nil && req.MutualCHAP != nil && req.CHAP.Secret == req.MutualCHAP.Secret:
+		msg = "chap and mutual_chap must have different secrets: one secret must not authenticate both initiators and targets"
 	case req.CHAP != nil && req.MutualCHAP == nil:
 		field = "chap"
 	case req.MutualCHAP != nil && req.CHAP == nil:
 		field = "mutual_chap"
 	}
-	return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, field: field,
-		msg: fabricsConfName + ": " + directionMsg, audit: result}
+	return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid,
+		field: field, fieldSet: true, msg: msg}
 }
 
-// auditRefused sends the helper, as a plan, the file an edit was refused
-// for, so that the refusal is recorded in the helper's audit log with the
-// actor, the peer and a diff whose CHAP secrets are masked: the helper
-// refuses the file too (conffile.FabricsConf.Writable), and audits every
-// plan it refuses (apply.Helper.Handle). Its answer is not used, and a
-// failure to reach it is only logged. Like any helper call (helperDo) it
-// advances the revision of the version, so the version answered is the
-// one after it: nil when another call overlapped it or it was not sent.
-func (s *Server) auditRefused(r *http.Request, dryRun bool, f fabricsFiles, content []byte) *string {
-	hreq := apply.Request{Op: apply.OpFabricsPlan,
-		Files: []apply.File{{Name: fabricsConfName, BaseSHA256: f.sha, Content: content}},
-		Actor: "mhvtl-control API client " + r.RemoteAddr}
-	var err error
-	if dryRun {
-		_, err = s.helperDo(r.Context(), hreq)
-	} else {
-		_, err = s.helperCall(r.Context(), hreq)
+// logDirectionRefused logs to the journal a bind refused while its result
+// has a CHAP secret that is also a mutual CHAP secret, whether that is the
+// problem answered or a later one: such a refusal answers an equality
+// guess against a stored secret. The line says who asked, the library or
+// drive bound, which secrets the request sent and whether it was a dry
+// run; never a secret, the parser's message or where the other secret is
+// stored.
+func logDirectionRefused(r *http.Request, id int, req iscsiBindRequest) {
+	sent := "no secret"
+	switch {
+	case req.CHAP != nil && req.MutualCHAP != nil:
+		sent = "chap and mutual_chap"
+	case req.CHAP != nil:
+		sent = "chap"
+	case req.MutualCHAP != nil:
+		sent = "mutual_chap"
 	}
-	s.forgetHello()
-	if err != nil {
-		log.Printf("transports/iscsi: refused bind not audited: %v", err)
-	}
-	return s.versionSince(f.seq + seqSteps(hreq.Op))
+	log.Printf("transports/iscsi: bind of %d refused for API client %s: a CHAP secret is already used for the other direction (sent %s, dry run %v)",
+		id, r.RemoteAddr, sent, req.DryRun)
 }
 
 // secretPair refuses a bind that sets one CHAP secret of a target whose
@@ -737,7 +734,8 @@ func (s *Server) auditRefused(r *http.Request, dryRun bool, f fabricsFiles, cont
 // bind is also refused when the secret it sends equals one of those. That
 // refusal (directionRefused) still answers one equality guess per request
 // against a stored secret of the other direction, though it does not say
-// where that secret is stored, and the helper's audit log records it; no
+// where that secret is stored, and the journal logs it
+// (logDirectionRefused); no
 // check that depends only on the fields sent can rule it out without
 // refusing every secret while any record or initiator has mutual CHAP.
 // Secrets now have at least 12 octets, which bounds the guess, and the
@@ -880,15 +878,7 @@ func (s *Server) fabricsWrite(w http.ResponseWriter, r *http.Request, q fabricsW
 		}
 	}
 	if inv := edit(f); inv != nil {
-		if inv.audit != nil {
-			version := s.auditRefused(r, q.dryRun, f, inv.audit)
-			writeJSON(w, inv.status, struct {
-				Error  fieldErrorDetail `json:"error"`
-				SHA256 *string          `json:"sha256,omitempty"`
-			}{fieldErrorDetail{Code: inv.code, Message: inv.msg, Field: inv.field}, version})
-			return
-		}
-		if inv.field == "" && inv.code == apply.ErrInvalid {
+		if inv.field == "" && !inv.fieldSet && inv.code == apply.ErrInvalid {
 			inv.field = fieldOf(inv.msg, q.fields)
 		}
 		refuse(inv)

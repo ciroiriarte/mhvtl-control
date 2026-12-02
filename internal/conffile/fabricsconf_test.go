@@ -988,12 +988,11 @@ func TestFabricsEditRefused(t *testing.T) {
 			if c.Writable() != nil {
 				t.Errorf("model left with problems: %v", c.Problems)
 			}
-			// Only checkDirections' refusal is marked Direction, and it
-			// carries the refused file.
+			// Only checkDirections' refusal is marked Direction.
 			var refused *EditRefusedError
 			isRefused := errors.As(err, &refused)
 			direction := strings.Contains(tc.msg, "mutual CHAP secret of target")
-			if isRefused && refused.Direction != direction || direction && (!isRefused || len(refused.Result) == 0) {
+			if isRefused && (refused.Direction != direction || refused.AnyDirection != direction) || direction && !isRefused {
 				t.Errorf("refused %v, Direction %v, want %v", isRefused, isRefused && refused.Direction, direction)
 			}
 		})
@@ -1003,6 +1002,14 @@ func TestFabricsEditRefused(t *testing.T) {
 	c := mustFabrics(t, fabEditBase+" Target name: iqn.2024-01.x:t\n")
 	if err := c.UpsertTarget(10, TargetEdit{TargetName: strp("iqn.2024-01.x:t")}); err == nil || !strings.Contains(err.Error(), "is used twice") {
 		t.Errorf("duplicate target name: %v", err)
+	}
+	// With a direction problem after it, the refusal is per the first
+	// problem, but AnyDirection is set.
+	c = mustFabrics(t, fabEditBase+" Target name: iqn.2024-01.x:t\n")
+	var refused *EditRefusedError
+	err := c.UpsertTarget(10, TargetEdit{TargetName: strp("iqn.2024-01.x:t"), MutualCHAP: &CHAPCreds{Name: "m", Secret: "abcdefghijkl"}})
+	if !errors.As(err, &refused) || refused.Direction || !refused.AnyDirection || !strings.Contains(err.Error(), "is used twice") {
+		t.Errorf("duplicate target name and direction: %v %+v", err, refused)
 	}
 	// A target needs an iSCSI record.
 	c = mustFabrics(t, "VERSION: 1\n")

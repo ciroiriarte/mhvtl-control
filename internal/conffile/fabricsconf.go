@@ -123,16 +123,15 @@ type FabricsConf struct {
 }
 
 // EditRefusedError is the error of an edit whose result would have a
-// problem. Error() quotes the first problem as before; Result, the file
-// the edit would have written, may hold CHAP secrets and is never quoted.
-// Direction is set when that problem is checkDirections': a CHAP secret
-// that is also a mutual CHAP secret. Its message names the other target,
-// which a write that sent the secret must not be told (the API answers a
-// message of its own).
+// problem. Error() quotes the first problem as before. Direction is set
+// when that problem is checkDirections': a CHAP secret that is also a
+// mutual CHAP secret. Its message names the other target, which a write
+// that sent the secret must not be told (the API answers a message of its
+// own). AnyDirection is set when checkDirections' problem is among the
+// result's problems, first or not.
 type EditRefusedError struct {
-	Problem   Problem
-	Direction bool
-	Result    []byte
+	Problem                 Problem
+	Direction, AnyDirection bool
 }
 
 func (e *EditRefusedError) Error() string {
@@ -944,7 +943,7 @@ func (c *FabricsConf) edit(f func(e *fabEdit) error) error {
 	e.apply()
 	c.index()
 	if len(c.Problems) > 0 {
-		refused := &EditRefusedError{Problem: c.Problems[0], Result: c.Render()}
+		refused := &EditRefusedError{Problem: c.Problems[0], AnyDirection: c.direction != nil}
 		refused.Direction = c.direction != nil && *c.direction == refused.Problem
 		c.lines = old
 		c.index()

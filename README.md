@@ -657,8 +657,9 @@ record included, so a bind is refused (422, "a CHAP secret is already used
 for the other direction") when the secret it sends is a secret of the
 other direction stored elsewhere: that refusal answers one equality guess
 against a stored secret per request. It does not say where the secret is
-stored, and the helper records each such refusal in its audit log, with
-the secrets masked. A
+stored, and the daemon logs each such refusal to the journal: the client's
+address, the library, which secrets the request sent and whether it was a
+dry run, never a secret or where the other one is stored. A
 bind with `"initiators": []` is refused: a record without an initiator
 exports nothing; use unbind.
 
