@@ -132,7 +132,21 @@ test("iscsiRows merges device.conf, fabrics.conf targets and configfs", () => {
   assert.strictEqual(d50.targetName, "iqn.custom:d50");
   assert.strictEqual(d50.mutualChap, "Mutual CHAP: on (tgt)");
   assert.strictEqual(o70.present, false);
-  assert.strictEqual(o70.chap, "CHAP: off; 2 initiators have their own");
+  // No record CHAP, but every initiator has its own: CHAP is on, and the
+  // dialog offers to remove it.
+  assert.strictEqual(o70.chap, "CHAP: per initiator (2)");
+  assert.strictEqual(o70.mutualChap, "Mutual CHAP: off");
+  assert.strictEqual(o70.target.chap, true);
+  assert.strictEqual(o70.target.mutual_chap, false);
+});
+
+test("chapText: record CHAP, per-initiator CHAP, both, none", () => {
+  assert.strictEqual(core.chapText(false, "", "CHAP", 0), "CHAP: off");
+  assert.strictEqual(core.chapText(false, "", "CHAP"), "CHAP: off");
+  assert.strictEqual(core.chapText(true, "user", "CHAP", 0), "CHAP: on (user)");
+  assert.strictEqual(core.chapText(false, "", "Mutual CHAP", 1), "Mutual CHAP: per initiator (1)");
+  assert.strictEqual(core.chapText(true, "user", "CHAP", 2), "CHAP: on (user); 2 initiators have their own");
+  assert.strictEqual(core.chapText(true, "", "Mutual CHAP", 1), "Mutual CHAP: on; 1 initiator has its own");
 });
 
 test("iscsiRows reads configfs state only from iSCSI fabrics", () => {
