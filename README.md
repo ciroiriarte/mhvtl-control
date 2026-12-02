@@ -661,11 +661,11 @@ stored, and the daemon logs each such refusal to the journal: the client's
 address, the library, which secrets the request sent and whether it was a
 dry run, never a secret or where the other one is stored. A bind that
 sends no secret can still make a stored CHAP secret one of the other
-direction (an initiator added without CHAP of its own uses the record's);
-it compares nothing the client sent, so it is answered the
-`fabrics.conf(5)` problem, which names the targets but no secret, and is
-not logged. A
-bind with `"initiators": []` is refused: a record without an initiator
+direction: an initiator added without CHAP of its own uses the record's,
+which an earlier bind may have set without it being compared. It is
+refused (422, field `initiators`, "a CHAP secret of this record would
+then also be used for the other direction") without naming a target, and
+logged the same way. A bind with `"initiators": []` is refused: a record without an initiator
 exports nothing; use unbind.
 
 The helper writes `fabrics.conf` mode 0600 (it may hold CHAP secrets), keeps

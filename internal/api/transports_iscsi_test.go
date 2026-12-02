@@ -1176,8 +1176,8 @@ func TestISCSISecretPair(t *testing.T) {
 // never the secret, with the field it sent (none when it sent both), and
 // logs a generic line to the journal; nothing reaches the helper. When
 // another problem comes first, the answer is that problem's, and the line
-// is still logged. A bind that sends no secret is answered the parser's
-// problem and not logged.
+// is still logged. A bind that sends no secret gets a fixed message of
+// its own, also naming no target, and is logged too.
 func TestISCSIDirectionRefused(t *testing.T) {
 	var buf bytes.Buffer
 	defer log.SetOutput(log.Writer())
@@ -1250,8 +1250,9 @@ func TestISCSIDirectionRefused(t *testing.T) {
 
 	// A bind that sends no secret but adds an initiator without CHAP of
 	// its own makes target 30's stored CHAP secret, equal to target 10's
-	// mutual one, used: nothing sent is compared, so the parser's problem
-	// is answered, with no secret, and nothing is logged.
+	// mutual one, used. That record secret may have been set by an
+	// earlier bind, uncompared: the answer names no target and no secret,
+	// and the refusal is logged.
 	const ownSecret = "Own-initiator-0123"
 	unused := strings.Replace(fabricsSample, " Initiator name: iqn.2024-01.com.example:bareos\n",
 		" Initiator name: iqn.2024-01.com.example:bareos\n Initiator CHAP name: bareos\n Initiator CHAP secret: "+ownSecret+
@@ -1262,14 +1263,22 @@ func TestISCSIDirectionRefused(t *testing.T) {
 		rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": dry,
 			"initiators": []string{"iqn.2024-01.com.example:bareos", "iqn.2024-01.com.example:new"}})
 		got = decodeBody[fieldErrBody](t, rec).Error
-		if rec.Code != http.StatusUnprocessableEntity || got.Field != "initiators" || strings.Contains(got.Message, directionMsg) ||
-			!strings.Contains(got.Message, "target 30: a CHAP secret is a mutual CHAP secret of target 10") {
-			t.Errorf("no secret sent, dry run %v: %d %s", dry, rec.Code, rec.Body)
+		if rec.Code != http.StatusUnprocessableEntity || got.Field != "initiators" || !strings.Contains(got.Message, directionNoSecretMsg) {
+			t.Errorf("no secret sent, dry run %v: %d %s, want 422 field initiators", dry, rec.Code, rec.Body)
+		}
+		if strings.Contains(got.Message, "target") || strings.Contains(got.Message, "10") || strings.Contains(got.Message, "30") {
+			t.Errorf("no secret sent: message names a target: %s", got.Message)
 		}
 		noSecrets(t, "no secret sent", rec.Body.String(), ownSecret)
-		if strings.Contains(buf.String(), "other direction") {
-			t.Errorf("no secret sent, dry run %v: logged:\n%s", dry, buf.String())
+		logged := buf.String()
+		want := fmt.Sprintf(": a CHAP secret is already used for the other direction (sent no secret, dry run %v)", dry)
+		if strings.Count(logged, "other direction") != 1 || !strings.Contains(logged, "bind of 30 refused for API client ") || !strings.Contains(logged, want) {
+			t.Errorf("no secret sent: want one log line with %q:\n%s", want, logged)
 		}
+		if strings.Contains(logged, "target 10") {
+			t.Errorf("no secret sent: log names another target:\n%s", logged)
+		}
+		noSecrets(t, "no secret sent log", logged, ownSecret)
 		if n := len(e.fabricsReqs()); n != 0 {
 			t.Errorf("no secret sent: %d helper requests", n)
 		}
