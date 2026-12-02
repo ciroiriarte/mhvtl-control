@@ -875,6 +875,16 @@ func TestFabricsEditInitiatorComments(t *testing.T) {
 			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n  Initiator CHAP name: a\n # tn\n Target name: iqn.2024-01.com.example:t10\n" +
 				"\n  # old aaaaaaaaaaaaaaaa\n  # sec\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,
 			"iSCSI:\niSCSI target: 10\n # tn\n Target name: iqn.2024-01.com.example:t10\n\n Initiator name: " + b + "\n" + ownB},
+		{"comment above the Initiator name after a kept initiator goes",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + " # a: secret aaaaaaaaaaaaaaaa\n Initiator name: " + a +
+				"\n  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Target name: iqn.2024-01.com.example:t10\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + " Target name: iqn.2024-01.com.example:t10\n"},
+		{"comment directly after the header stays",
+			"iSCSI:\niSCSI target: 10\n # library 10\n Initiator name: " + a + "\n Initiator name: " + b + "\n",
+			"iSCSI:\niSCSI target: 10\n # library 10\n Initiator name: " + b + "\n"},
+		{"last initiator goes with the comment above it",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n # a's host\n Initiator name: " + a + "\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

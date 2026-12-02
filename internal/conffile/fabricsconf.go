@@ -1057,8 +1057,10 @@ func (r *fabRecord) end() int {
 // notwithstanding): they stay and go with it, and new initiators are added
 // after the last initiator's lines. A removed initiator also takes the
 // comment lines between two of its own lines with no other field between
-// them, and those directly above one of its own lines after the first,
-// which may quote its secrets; and those directly after its last own
+// them, and those directly above one of its own lines, which may quote its
+// secrets; above its Initiator name, unless the line above them is the
+// record's header (the record's own comment block); and those directly
+// after its last own
 // line when the end of the file, a blank line or an Initiator name of the
 // record follows them. A comment followed directly by the next Initiator
 // name goes too: it may quote the removed initiator's secret, and would
@@ -1089,6 +1091,13 @@ func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 		for i, k := range own {
 			e.del[k] = true
 			if i == 0 {
+				j := k
+				for j > 0 && isFabComment(e.c.lines[j-1].Text) {
+					j--
+				}
+				for top := j; j < k && top-1 != r.header; j++ {
+					e.del[j] = true
+				}
 				continue
 			}
 			between := true
