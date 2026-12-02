@@ -1263,7 +1263,8 @@ func TestISCSIDirectionRefused(t *testing.T) {
 		rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": dry,
 			"initiators": []string{"iqn.2024-01.com.example:bareos", "iqn.2024-01.com.example:new"}})
 		got = decodeBody[fieldErrBody](t, rec).Error
-		if rec.Code != http.StatusUnprocessableEntity || got.Field != "initiators" || !strings.Contains(got.Message, directionNoSecretMsg) {
+		if rec.Code != http.StatusUnprocessableEntity || got.Field != "initiators" || !strings.Contains(got.Message, directionNoSecretMsg) ||
+			!strings.Contains(got.Message, "set different record CHAP and mutual CHAP secrets") {
 			t.Errorf("no secret sent, dry run %v: %d %s, want 422 field initiators", dry, rec.Code, rec.Body)
 		}
 		if strings.Contains(got.Message, "target") || strings.Contains(got.Message, "10") || strings.Contains(got.Message, "30") {
@@ -1281,6 +1282,30 @@ func TestISCSIDirectionRefused(t *testing.T) {
 		noSecrets(t, "no secret sent log", logged, ownSecret)
 		if n := len(e.fabricsReqs()); n != 0 {
 			t.Errorf("no secret sent: %d helper requests", n)
+		}
+	}
+
+	// No secret sent and a duplicate Target name first: that problem's
+	// answer, the line logged as "sent no secret".
+	for _, dry := range []bool{true, false} {
+		buf.Reset()
+		e = iscsiEnv(t, strings.Replace(unused, " CHAP name: pbs\n", " Target name: "+t10+"\n CHAP name: pbs\n", 1), "reload", nil)
+		rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": dry, "target_name": t10,
+			"initiators": []string{"iqn.2024-01.com.example:bareos", "iqn.2024-01.com.example:new"}})
+		got = decodeBody[fieldErrBody](t, rec).Error
+		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(got.Message, "used twice") ||
+			strings.Contains(got.Message, directionNoSecretMsg) || strings.Contains(got.Message, "target 10") || strings.Contains(got.Message, "target 30") {
+			t.Errorf("no secret sent, duplicate name first, dry run %v: %d %s", dry, rec.Code, rec.Body)
+		}
+		noSecrets(t, "no secret sent, duplicate name first", rec.Body.String(), ownSecret)
+		logged := buf.String()
+		want := fmt.Sprintf(": a CHAP secret is already used for the other direction (sent no secret, dry run %v)", dry)
+		if strings.Count(logged, "other direction") != 1 || !strings.Contains(logged, "bind of 30 refused for API client ") || !strings.Contains(logged, want) {
+			t.Errorf("no secret sent, duplicate name first: want one log line with %q:\n%s", want, logged)
+		}
+		noSecrets(t, "no secret sent, duplicate name first log", logged, ownSecret)
+		if strings.Contains(logged, "target 10") {
+			t.Errorf("no secret sent, duplicate name first: log names another target:\n%s", logged)
 		}
 	}
 }

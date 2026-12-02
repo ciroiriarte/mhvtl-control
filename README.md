@@ -664,9 +664,10 @@ sends no secret can still make a stored CHAP secret one of the other
 direction: an initiator added without CHAP of its own uses the record's,
 which an earlier bind may have set without it being compared. It is
 refused (422, field `initiators`, "a CHAP secret of this record would
-then also be used for the other direction") without naming a target, and
-logged the same way. A bind with `"initiators": []` is refused: a record without an initiator
-exports nothing; use unbind.
+then also be used for the other direction"), which also answers one
+equality guess, against that record secret set earlier; it names no
+target and is logged the same way. A bind with `"initiators": []` is
+refused: a record without an initiator exports nothing; use unbind.
 
 The helper writes `fabrics.conf` mode 0600 (it may hold CHAP secrets), keeps
 the previous copy for rollback (only the latest: a successful apply removes

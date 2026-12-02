@@ -681,7 +681,7 @@ const directionMsg = "a CHAP secret is already used for the other direction; use
 // it being compared, so naming the target holding the other secret would
 // answer an equality guess in two steps.
 const directionNoSecretMsg = "a CHAP secret of this record would then also be used for the other direction; " +
-	"give the new initiators CHAP of their own or set a different record CHAP secret"
+	"give the new initiators CHAP of their own or set different record CHAP and mutual CHAP secrets"
 
 // directionRefused is the refusal of a bind whose first problem is a CHAP
 // secret that is also a mutual CHAP secret. Its field is the secret the
@@ -692,7 +692,9 @@ const directionNoSecretMsg = "a CHAP secret of this record would then also be us
 // message does not quote the parser's either, which may name another
 // target holding the same secret. A request that sent no secret is
 // answered directionNoSecretMsg, field initiators: only they can have made
-// a stored secret one of the other direction.
+// a stored secret one of the other direction. That refusal also answers
+// one equality guess, against a record secret an earlier bind set without
+// it being compared.
 func directionRefused(req iscsiBindRequest) *fabricsInvalid {
 	field, msg := "", fabricsConfName+": "+directionMsg
 	switch {

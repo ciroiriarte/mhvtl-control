@@ -1058,15 +1058,14 @@ func (r *fabRecord) end() int {
 // after the last initiator's lines. A removed initiator also takes the
 // comment lines between two of its own lines with no other field between
 // them, and those directly above one of its own lines, which may quote its
-// secrets; above its Initiator name, unless the line above them is the
-// record's header (the record's own comment block); and those directly
-// after its last own
-// line when the end of the file, a blank line or an Initiator name of the
-// record follows them. A comment followed directly by the next Initiator
-// name goes too: it may quote the removed initiator's secret, and would
-// be left above an initiator it does not describe. A comment directly
-// above a record line such as a Target name, between or after the
-// initiator's lines, belongs to that line and stays. Before the next
+// secrets; and those directly after its last own line when the end of the
+// file, a blank line or an Initiator name of the record follows them. A
+// comment between two initiators goes when either of them is removed: the
+// file format cannot tell which one it describes, and it may quote the
+// removed one's secret. A comment run directly under the record header
+// stays: it is the record's own comment block. A comment directly above a
+// record line such as a Target name, between or after the initiator's
+// lines, belongs to that line and stays. Before the next
 // record's header, only that header's comment block stays (leadingStart,
 // from the first comment in column 0): the indented comments above it
 // follow the removed initiator's last line and go.
