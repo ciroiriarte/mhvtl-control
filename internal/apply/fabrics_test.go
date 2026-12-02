@@ -811,6 +811,7 @@ func TestFabricsOwned(t *testing.T) {
 		{"long fabric splits", strings.Repeat("x", 31) + "iscsi " + w + "\n", nil},
 		{"NUL ends the compare", "iscsi\x00junk " + w + "\n", []string{w}},
 		{"capped", strings.Repeat("iscsi "+w+"\n", 70), nil},
+		{"names empty up to a NUL not counted toward the cap", strings.Repeat("iscsi \x00x\n", 64) + "iscsi " + w + "\n", []string{w}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "fabrics.state")
