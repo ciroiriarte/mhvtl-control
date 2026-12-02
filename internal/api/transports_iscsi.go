@@ -476,6 +476,9 @@ type fabricsInvalid struct {
 	// fieldSet: field is final, also when empty; fabricsWrite does not
 	// derive one from msg (fieldOf).
 	fieldSet bool
+	// maskStored: msg quotes no request value, so the stored secrets are
+	// masked in it, as in a refusal of the file as read (refusalText).
+	maskStored bool
 }
 
 // fieldKeywords attribute a conffile message to a request field, first
@@ -486,10 +489,15 @@ type fabricsInvalid struct {
 // them, so their messages name none rather than the record's chap. A
 // record whose initiators have CHAP of their own refuses a new initiator
 // without it ("initiator <a> has CHAP and <b> has none"): initiators.
-// A bind refused for a secret used for both directions does not get here:
-// directionRefused answers it with a message and field of its own.
+// A bind that sent a secret and is refused for a secret used for both
+// directions does not get here: directionRefused answers it with a message
+// and field of its own. One that sent none gets here with the parser's
+// message: only its initiators can have made a stored secret one of the
+// other direction (one added without CHAP of its own makes the record's
+// CHAP used), so: initiators.
 var fieldKeywords = []struct{ word, field string }{
 	{"has chap and", "initiators"},
+	{"is a mutual chap secret of", "initiators"},
 	{", initiator ", ""},
 	{"initiator chap", ""},
 	{"initiator mutual chap", ""},
@@ -652,14 +660,21 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 			CHAP: req.CHAP.creds(), ClearCHAP: req.ClearCHAP,
 			MutualCHAP: req.MutualCHAP.creds(), ClearMutualCHAP: req.ClearMutualCHAP,
 		})
-		if refused := (*conffile.EditRefusedError)(nil); errors.As(err, &refused) && refused.AnyDirection {
+		refused := (*conffile.EditRefusedError)(nil)
+		sent := req.CHAP != nil || req.MutualCHAP != nil
+		if errors.As(err, &refused) && refused.AnyDirection && sent {
 			logDirectionRefused(r, id, req)
 			if refused.Direction {
 				return directionRefused(req)
 			}
 		}
 		if err != nil {
-			return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, msg: err.Error()}
+			// A direction refusal of a bind that sent no secret compares
+			// nothing the client sent: the parser's message, which names
+			// no secret, with the stored secrets masked as for the file
+			// as read.
+			return &fabricsInvalid{status: http.StatusUnprocessableEntity, code: apply.ErrInvalid, msg: err.Error(),
+				maskStored: refused != nil && refused.Direction && !sent}
 		}
 		return nil
 	})
@@ -674,11 +689,13 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 // more.
 const directionMsg = "a CHAP secret is already used for the other direction; use a different secret"
 
-// directionRefused is the refusal of a bind whose first problem is a CHAP
-// secret that is also a mutual CHAP secret. Its field is the secret the
-// request sent, when it sent one only; with both or none it names no
-// field, as choosing one would tell which direction the stored secret is
-// for. A request that sends one secret as both its CHAP and its mutual
+// directionRefused is the refusal of a bind that sent a CHAP or mutual
+// CHAP secret and whose first problem is a CHAP secret that is also a
+// mutual CHAP secret. A bind that sent neither is answered the parser's
+// message: nothing it sent is compared, so the refusal answers no guess.
+// Its field is the secret the request sent, when it sent one only; with
+// both it names no field, as choosing one would tell which direction the
+// stored secret is for. A request that sends one secret as both its CHAP and its mutual
 // CHAP secret is refused for that alone, which compares nothing stored;
 // its message does not quote the parser's either, which may name another
 // target holding the same secret.
@@ -696,21 +713,20 @@ func directionRefused(req iscsiBindRequest) *fabricsInvalid {
 		field: field, fieldSet: true, msg: msg}
 }
 
-// logDirectionRefused logs to the journal a bind refused while its result
-// has a CHAP secret that is also a mutual CHAP secret, whether that is the
-// problem answered or a later one: such a refusal answers an equality
-// guess against a stored secret. The line says who asked, the library or
-// drive bound, which secrets the request sent and whether it was a dry
-// run; never a secret, the parser's message or where the other secret is
-// stored.
+// logDirectionRefused logs to the journal a bind that sent a CHAP or
+// mutual CHAP secret, refused while its result has a CHAP secret that is
+// also a mutual CHAP secret, whether that is the problem answered or a
+// later one: such a refusal answers an equality guess against a stored
+// secret. A bind that sent no secret is not logged: it compares nothing
+// the client sent. The line says who asked, the library or drive bound,
+// which secrets the request sent and whether it was a dry run; never a
+// secret, the parser's message or where the other secret is stored.
 func logDirectionRefused(r *http.Request, id int, req iscsiBindRequest) {
-	sent := "no secret"
+	sent := "chap and mutual_chap"
 	switch {
-	case req.CHAP != nil && req.MutualCHAP != nil:
-		sent = "chap and mutual_chap"
-	case req.CHAP != nil:
+	case req.MutualCHAP == nil:
 		sent = "chap"
-	case req.MutualCHAP != nil:
+	case req.CHAP == nil:
 		sent = "mutual_chap"
 	}
 	log.Printf("transports/iscsi: bind of %d refused for API client %s: a CHAP secret is already used for the other direction (sent %s, dry run %v)",
@@ -881,7 +897,11 @@ func (s *Server) fabricsWrite(w http.ResponseWriter, r *http.Request, q fabricsW
 		if inv.field == "" && !inv.fieldSet && inv.code == apply.ErrInvalid {
 			inv.field = fieldOf(inv.msg, q.fields)
 		}
-		refuse(inv)
+		if inv.maskStored {
+			refuseWith(inv, stored)
+		} else {
+			refuse(inv)
+		}
 		return
 	}
 	if err := f.conf.Writable(); err != nil {

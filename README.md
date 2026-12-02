@@ -659,7 +659,12 @@ other direction stored elsewhere: that refusal answers one equality guess
 against a stored secret per request. It does not say where the secret is
 stored, and the daemon logs each such refusal to the journal: the client's
 address, the library, which secrets the request sent and whether it was a
-dry run, never a secret or where the other one is stored. A
+dry run, never a secret or where the other one is stored. A bind that
+sends no secret can still make a stored CHAP secret one of the other
+direction (an initiator added without CHAP of its own uses the record's);
+it compares nothing the client sent, so it is answered the
+`fabrics.conf(5)` problem, which names the targets but no secret, and is
+not logged. A
 bind with `"initiators": []` is refused: a record without an initiator
 exports nothing; use unbind.
 

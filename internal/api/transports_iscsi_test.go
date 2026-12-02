@@ -1176,7 +1176,8 @@ func TestISCSISecretPair(t *testing.T) {
 // never the secret, with the field it sent (none when it sent both), and
 // logs a generic line to the journal; nothing reaches the helper. When
 // another problem comes first, the answer is that problem's, and the line
-// is still logged.
+// is still logged. A bind that sends no secret is answered the parser's
+// problem and not logged.
 func TestISCSIDirectionRefused(t *testing.T) {
 	var buf bytes.Buffer
 	defer log.SetOutput(log.Writer())
@@ -1245,6 +1246,33 @@ func TestISCSIDirectionRefused(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "other direction") {
 		t.Errorf("duplicate name alone logged:\n%s", buf.String())
+	}
+
+	// A bind that sends no secret but adds an initiator without CHAP of
+	// its own makes target 30's stored CHAP secret, equal to target 10's
+	// mutual one, used: nothing sent is compared, so the parser's problem
+	// is answered, with no secret, and nothing is logged.
+	const ownSecret = "Own-initiator-0123"
+	unused := strings.Replace(fabricsSample, " Initiator name: iqn.2024-01.com.example:bareos\n",
+		" Initiator name: iqn.2024-01.com.example:bareos\n Initiator CHAP name: bareos\n Initiator CHAP secret: "+ownSecret+
+			"\n CHAP name: a\n CHAP secret: "+mutualSecret+"\n", 1)
+	for _, dry := range []bool{true, false} {
+		buf.Reset()
+		e = iscsiEnv(t, unused, "reload", nil)
+		rec = e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": dry,
+			"initiators": []string{"iqn.2024-01.com.example:bareos", "iqn.2024-01.com.example:new"}})
+		got = decodeBody[fieldErrBody](t, rec).Error
+		if rec.Code != http.StatusUnprocessableEntity || got.Field != "initiators" || strings.Contains(got.Message, directionMsg) ||
+			!strings.Contains(got.Message, "target 30: a CHAP secret is a mutual CHAP secret of target 10") {
+			t.Errorf("no secret sent, dry run %v: %d %s", dry, rec.Code, rec.Body)
+		}
+		noSecrets(t, "no secret sent", rec.Body.String(), ownSecret)
+		if strings.Contains(buf.String(), "other direction") {
+			t.Errorf("no secret sent, dry run %v: logged:\n%s", dry, buf.String())
+		}
+		if n := len(e.fabricsReqs()); n != 0 {
+			t.Errorf("no secret sent: %d helper requests", n)
+		}
 	}
 }
 
