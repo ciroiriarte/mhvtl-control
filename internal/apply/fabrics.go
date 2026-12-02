@@ -1339,8 +1339,9 @@ const fabricsMaxOwned = 32 * 2
 // that is empty up to a NUL is skipped and does not count toward
 // fabricsMaxOwned, as state_read does since that branch's commit aefe474
 // ("mhvtl-fabrics: never own an empty target name", the wwn[0] check): it
-// names no target. Like open_nofollow it does not follow a symlink. A file that does not exist owns nothing; any
-// other error opening or reading it is returned.
+// names no target. Like open_nofollow it does not follow a symlink. A file
+// that does not exist owns nothing; any other error opening or reading it
+// is returned.
 func fabricsOwned(path string) ([]string, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, syscall.ENOENT) {
