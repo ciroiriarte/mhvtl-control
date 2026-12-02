@@ -948,6 +948,14 @@ func TestFabricsEditRefused(t *testing.T) {
 			if c.Writable() != nil {
 				t.Errorf("model left with problems: %v", c.Problems)
 			}
+			// Only checkDirections' refusal is marked Direction, and it
+			// carries the refused file.
+			var refused *EditRefusedError
+			isRefused := errors.As(err, &refused)
+			direction := strings.Contains(tc.msg, "mutual CHAP secret of target")
+			if isRefused && refused.Direction != direction || direction && (!isRefused || len(refused.Result) == 0) {
+				t.Errorf("refused %v, Direction %v, want %v", isRefused, isRefused && refused.Direction, direction)
+			}
 		})
 	}
 

@@ -794,6 +794,28 @@ func checkLeftovers(t *testing.T, f *fabEnv, resp Response, want string) {
 	f.noSecret(fabSecret, fabNewSecret)
 }
 
+// A plan of a file whose CHAP secret is also a mutual CHAP secret, as the
+// daemon sends for a bind it refused for that, is refused and audited,
+// with neither secret in the audit or the journal.
+func TestFabricsPlanDirectionAudited(t *testing.T) {
+	f := newFabEnv(t)
+	f.writeConf(fabricsConf, fabConf, 0o600)
+	next := fabConf + " Mutual CHAP name: vtl\n Mutual CHAP secret: " + fabNewSecret + "\n\n" +
+		"iSCSI target: 30\n Initiator name: iqn.2024-01.com.example:pbs1\n CHAP name: b\n CHAP secret: " + fabNewSecret + "\n"
+	resp := f.do(f.fabricsReq(OpFabricsPlan, next))
+	if resp.Result != ResultRefused || resp.Error != ErrInvalid || !strings.Contains(resp.Message, "mutual CHAP secret") {
+		t.Fatalf("plan = %+v, want refused invalid", resp)
+	}
+	lines := f.auditLines()
+	if len(lines) != 1 || !strings.Contains(lines[0], `"op":"`+OpFabricsPlan+`"`) || !strings.Contains(lines[0], `"result":"`+ResultRefused+`"`) {
+		t.Errorf("audit = %v, want one refused plan", lines)
+	}
+	if string(f.read(fabricsConf)) != fabConf {
+		t.Errorf("plan wrote fabrics.conf")
+	}
+	f.noSecret(fabSecret, fabNewSecret)
+}
+
 // fabricsOwned parses the state file as state_read's fscanf "%31s %223s".
 func TestFabricsOwned(t *testing.T) {
 	w := "iqn.2003-01.org.linux-iscsi.vtl1:mhvtl.lib10"

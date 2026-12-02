@@ -118,7 +118,28 @@ type FabricsConf struct {
 	lines    []Line
 	records  []fabRecord
 	Problems []Problem
+	// direction is the problem of checkDirections among Problems, if any.
+	direction *Problem
 }
+
+// EditRefusedError is the error of an edit whose result would have a
+// problem. Error() quotes the first problem as before; Result, the file
+// the edit would have written, may hold CHAP secrets and is never quoted.
+// Direction is set when that problem is checkDirections': a CHAP secret
+// that is also a mutual CHAP secret. Its message names the other target,
+// which a write that sent the secret must not be told (the API answers a
+// message of its own).
+type EditRefusedError struct {
+	Problem   Problem
+	Direction bool
+	Result    []byte
+}
+
+func (e *EditRefusedError) Error() string {
+	return "edit refused, the result would have " + e.Problem.Error()
+}
+
+func (e *EditRefusedError) Unwrap() error { return e.Problem }
 
 // ParseFabricsConf parses fabrics.conf.
 func ParseFabricsConf(data []byte) *FabricsConf {
@@ -623,7 +644,7 @@ func (c *FabricsConf) checkDirections() (string, int) {
 // index rebuilds the records from the lines, as fab_conf_parse reads them
 // (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L350-L462).
 func (c *FabricsConf) index() {
-	c.records, c.Problems = nil, nil
+	c.records, c.Problems, c.direction = nil, nil, nil
 	problem := func(i int, format string, a ...any) {
 		c.Problems = append(c.Problems, Problem{Line: i + 1, Msg: fmt.Sprintf(format, a...)})
 	}
@@ -741,6 +762,8 @@ func (c *FabricsConf) index() {
 	}
 	if msg, line := c.checkDirections(); msg != "" {
 		problem(line, "%s", msg)
+		p := c.Problems[len(c.Problems)-1]
+		c.direction = &p
 	}
 	if first >= 0 && iscsi < 0 {
 		problem(first, "iSCSI target records need an iSCSI record")
@@ -921,10 +944,11 @@ func (c *FabricsConf) edit(f func(e *fabEdit) error) error {
 	e.apply()
 	c.index()
 	if len(c.Problems) > 0 {
-		p := c.Problems[0]
+		refused := &EditRefusedError{Problem: c.Problems[0], Result: c.Render()}
+		refused.Direction = c.direction != nil && *c.direction == refused.Problem
 		c.lines = old
 		c.index()
-		return fmt.Errorf("fabrics.conf: edit refused, the result would have %w", p)
+		return fmt.Errorf("fabrics.conf: %w", refused)
 	}
 	return nil
 }

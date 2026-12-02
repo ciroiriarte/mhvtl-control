@@ -651,10 +651,14 @@ that is a mutual CHAP secret; so that this never compares a secret sent
 with the other one of the same record, a bind that sets one of the two on
 a target where the other is set must send both (`chap` and
 `mutual_chap`), or `clear_mutual_chap`, and is otherwise refused (422)
-whatever the values. The rule also holds across records and initiators,
-so a bind is refused when the secret it sends is another record's or an
-initiator's secret of the other direction: that refusal answers one
-equality guess against a stored secret per request. A
+whatever the values. That covers only the record's own pair. The rule
+also holds across records and initiators, the initiators of the same
+record included, so a bind is refused (422, "a CHAP secret is already used
+for the other direction") when the secret it sends is a secret of the
+other direction stored elsewhere: that refusal answers one equality guess
+against a stored secret per request. It does not say where the secret is
+stored, and the helper records each such refusal in its audit log, with
+the secrets masked. A
 bind with `"initiators": []` is refused: a record without an initiator
 exports nothing; use unbind.
 

@@ -1170,6 +1170,62 @@ func TestISCSISecretPair(t *testing.T) {
 	}
 }
 
+// TestISCSIDirectionRefused: a bind refused because the secret it sends
+// is a stored secret of the other direction elsewhere (RFC 7143 section
+// 9.2.1) answers a fixed message naming no other target or initiator,
+// never the secret, with the field it sent, and sends the refused file to
+// the helper as a plan, which refuses and audits it. One secret sent as
+// both of the request's own is refused without the helper.
+func TestISCSIDirectionRefused(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		body  map[string]any
+		field string
+	}{
+		{"chap equal to another target's mutual", map[string]any{"library": 30,
+			"chap": map[string]string{"name": "a", "secret": mutualSecret}}, "chap"},
+		{"mutual equal to another target's chap", map[string]any{"library": 30,
+			"chap":        map[string]string{"name": "a", "secret": "Fresh-chap-0001"},
+			"mutual_chap": map[string]string{"name": "m", "secret": chapSecret}}, ""},
+	} {
+		for _, dry := range []bool{true, false} {
+			e := iscsiEnv(t, fabricsSample, "reload", nil)
+			c.body["dry_run"] = dry
+			rec := e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", c.body)
+			got := decodeBody[fieldErrBody](t, rec).Error
+			if rec.Code != http.StatusUnprocessableEntity || got.Field != c.field || !strings.Contains(got.Message, directionMsg) {
+				t.Errorf("%s dry run %v: %d %s, want 422 field %q", c.name, dry, rec.Code, rec.Body, c.field)
+			}
+			if strings.Contains(got.Message, "10") || strings.Contains(got.Message, "target ") || strings.Contains(got.Message, pbsIQN) {
+				t.Errorf("%s: message names another target or initiator: %s", c.name, got.Message)
+			}
+			noSecrets(t, c.name, rec.Body.String(), "Fresh-chap-0001")
+			reqs := e.fabricsReqs()
+			if len(reqs) != 1 || reqs[0].Op != apply.OpFabricsPlan {
+				t.Fatalf("%s: helper requests %+v, want one plan for the audit", c.name, reqs)
+			}
+			if err := conffile.ParseFabricsConf(reqs[0].Files[0].Content).Writable(); err == nil {
+				t.Errorf("%s: the file sent for the audit is one the helper accepts", c.name)
+			}
+			if b, _ := os.ReadFile(filepath.Join(e.dir, "fabrics.conf")); string(b) != fabricsSample {
+				t.Errorf("%s: fabrics.conf changed", c.name)
+			}
+		}
+	}
+
+	e := iscsiEnv(t, fabricsSample, "reload", nil)
+	rec := e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "dry_run": true,
+		"chap": map[string]string{"name": "a", "secret": mutualSecret}, "mutual_chap": map[string]string{"name": "m", "secret": mutualSecret}})
+	got := decodeBody[fieldErrBody](t, rec).Error
+	if rec.Code != http.StatusUnprocessableEntity || got.Field != "mutual_chap" || strings.Contains(got.Message, "10") {
+		t.Errorf("same secret twice: %d %s", rec.Code, rec.Body)
+	}
+	noSecrets(t, "same secret twice", rec.Body.String())
+	if n := len(e.fabricsReqs()); n != 0 {
+		t.Errorf("same secret twice: %d helper requests", n)
+	}
+}
+
 // TestISCSIBindTargetStateEdited: the target state is read by the name the
 // applied file gives: a new target's derived name, a renamed target's new
 // name.
