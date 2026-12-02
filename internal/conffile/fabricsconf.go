@@ -1057,14 +1057,17 @@ func (r *fabRecord) end() int {
 // notwithstanding): they stay and go with it, and new initiators are added
 // after the last initiator's lines. A removed initiator also takes the
 // comment lines between two of its own lines with no other field between
-// them, which may quote its secrets, and those directly after its last own
+// them, and those directly above one of its own lines after the first,
+// which may quote its secrets; and those directly after its last own
 // line when the end of the file, a blank line or an Initiator name of the
 // record follows them. A comment followed directly by the next Initiator
 // name goes too: it may quote the removed initiator's secret, and would
-// be left above an initiator it does not describe. A comment that
-// precedes any other line belongs to that line and stays: a record line
-// such as a Target name between or after the initiator's lines, or the
-// next record's header (its comment block, leadingStart).
+// be left above an initiator it does not describe. A comment directly
+// above a record line such as a Target name, between or after the
+// initiator's lines, belongs to that line and stays. Before the next
+// record's header, only that header's comment block stays (leadingStart,
+// from the first comment in column 0): the indented comments above it
+// follow the removed initiator's last line and go.
 func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 	want := map[string]bool{}
 	for _, v := range values {
@@ -1096,19 +1099,30 @@ func (e *fabEdit) setMulti(r *fabRecord, name string, values []string) {
 			for j := own[i-1] + 1; between && j < k; j++ {
 				e.del[j] = e.del[j] || isFabComment(e.c.lines[j].Text)
 			}
+			for j := k - 1; j > own[i-1] && isFabComment(e.c.lines[j].Text); j-- {
+				e.del[j] = true
+			}
 		}
-		j := own[len(own)-1] + 1
+		last := own[len(own)-1]
+		j := last + 1
 		for j < len(e.c.lines) && isFabComment(e.c.lines[j].Text) {
 			j++
 		}
 		// What follows the comments: the end of the file, a blank line or
-		// an Initiator name of this record. Before anything else, such as
-		// a record line or the next record's header (whose comment block
-		// it is, leadingStart), they stay.
-		if j == len(e.c.lines) || strings.TrimSpace(e.c.lines[j].Text) == "" || field[j] {
-			for k := own[len(own)-1] + 1; k < j; k++ {
-				e.del[k] = true
-			}
+		// an Initiator name of this record, and they all go. Before a
+		// record line they stay. Before anything else, such as the next
+		// record's header, its comment block (leadingStart) stays and the
+		// indented comments above that block go.
+		to := last + 1
+		_, isField := field[j]
+		switch {
+		case j == len(e.c.lines) || strings.TrimSpace(e.c.lines[j].Text) == "" || field[j]:
+			to = j
+		case !isField:
+			to = max(e.c.leadingStart(j), last+1)
+		}
+		for k := last + 1; k < to; k++ {
+			e.del[k] = true
 		}
 	}
 	at := -1
@@ -1181,12 +1195,17 @@ func (e *fabEdit) appendRecord(texts []string) {
 }
 
 // leadingStart is the first line of the comment block right above a
-// header, with no blank line between (the header itself when there is
-// none).
+// header, with no blank line between: from the first comment of that run
+// that starts in column 0 (the header itself when there is none). An
+// indented comment before it is the previous record's, below its last
+// line.
 func (c *FabricsConf) leadingStart(header int) int {
 	k := header
 	for k > 0 && isFabComment(c.lines[k-1].Text) {
 		k--
+	}
+	for k < header && fabIndent(c.lines[k].Text) > 0 {
+		k++
 	}
 	return k
 }

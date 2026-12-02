@@ -860,6 +860,21 @@ func TestFabricsEditInitiatorComments(t *testing.T) {
 			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n # record mutual\n Target name: iqn.2024-01.com.example:t10\n" +
 				"  Initiator CHAP name: a\n  # a's secret\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,
 			"iSCSI:\niSCSI target: 10\n # record mutual\n Target name: iqn.2024-01.com.example:t10\n Initiator name: " + b + "\n" + ownB},
+		{"indented comment above the next record's comment block goes",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + " Initiator name: " + a + "\n  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+				" # a1 aaaaaaaaaaaaaaaa\n# lib20\niSCSI target: 20\n Initiator name: " + b + "\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n" + ownB + "# lib20\niSCSI target: 20\n Initiator name: " + b + "\n"},
+		{"indented comments only above the next header go",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\n Initiator name: " + a + "\n # a1\n  # a2\niSCSI target: 20\n Initiator name: " + b + "\n",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + b + "\niSCSI target: 20\n Initiator name: " + b + "\n"},
+		{"comment directly above an own line goes, that of a record line stays",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n  Initiator CHAP name: a\n # tn\n Target name: iqn.2024-01.com.example:t10\n" +
+				"  # sec aaaaaaaaaaaaaaaa\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,
+			"iSCSI:\niSCSI target: 10\n # tn\n Target name: iqn.2024-01.com.example:t10\n Initiator name: " + b + "\n" + ownB},
+		{"comments above an own line go back to the blank line",
+			"iSCSI:\niSCSI target: 10\n Initiator name: " + a + "\n  Initiator CHAP name: a\n # tn\n Target name: iqn.2024-01.com.example:t10\n" +
+				"\n  # old aaaaaaaaaaaaaaaa\n  # sec\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Initiator name: " + b + "\n" + ownB,
+			"iSCSI:\niSCSI target: 10\n # tn\n Target name: iqn.2024-01.com.example:t10\n\n Initiator name: " + b + "\n" + ownB},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
