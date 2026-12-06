@@ -132,6 +132,10 @@ fi
 %license LICENSE
 %doc README.md
 %{_bindir}/mhvtl-control
+%if 0%{?suse_version} == 1500
+# No SLE 15 / Leap 15 package owns /usr/libexec (its libexecdir is /usr/lib).
+%dir %{_prefix}/libexec
+%endif
 %dir %{_prefix}/libexec/mhvtl-control
 %{_prefix}/libexec/mhvtl-control/mhvtl-control-apply
 %{_unitdir}/mhvtl-control.service
