@@ -56,6 +56,7 @@ var fabCanonical = map[string]string{
 	"chap secret":        "CHAP secret",
 	"mutual chap name":   "Mutual CHAP name",
 	"mutual chap secret": "Mutual CHAP secret",
+	"demo mode":          "Demo mode",
 }
 
 // fabField is one indented "Name: value" line: name lower-cased with blanks
@@ -88,6 +89,8 @@ type fabRecord struct {
 	initiators []string    // target
 	wwn        string      // target: Target name
 	auth       [4]string   // target: chapFields values
+	demo       bool        // target: Demo mode is yes
+	demoSeen   bool        // target: a Demo mode line was read
 }
 
 // FabricsConf is a lossless fabrics.conf. Parsing never fails; every line
@@ -409,6 +412,22 @@ func (r *fabRecord) targetField(name, value string) string {
 		}
 		r.wwn = value
 		return ""
+	case "demo mode":
+		// Upstream compares with strcasecmp; a repeat must agree.
+		// (https://github.com/markh794/mhvtl/blob/9b57d4dc347df117a70b554ee506d7fe153cec3b/usr/fabrics_conf.c#L325-L345)
+		var yes bool
+		switch {
+		case strings.EqualFold(value, "yes"):
+			yes = true
+		case strings.EqualFold(value, "no"):
+		default:
+			return "Demo mode must be 'yes' or 'no'"
+		}
+		if r.demoSeen && r.demo != yes {
+			return "Multiple conflicting demo modes in this target"
+		}
+		r.demo, r.demoSeen = yes, true
+		return ""
 	}
 	for k, f := range chapFields {
 		if name != f {
@@ -602,6 +621,9 @@ type FabricsTarget struct {
 	HasCHAP        bool
 	MutualCHAPName string
 	HasMutualCHAP  bool
+	// DemoMode: "Demo mode: yes", any initiator may log in (CHAP still
+	// applies); the record then needs no Initiator name.
+	DemoMode bool
 }
 
 // Targets returns the iSCSI target records in file order (a repeated ID
@@ -621,6 +643,7 @@ func (c *FabricsConf) Targets() []FabricsTarget {
 			HasCHAP:        r.auth[0] != "" && r.auth[1] != "",
 			MutualCHAPName: r.auth[2],
 			HasMutualCHAP:  r.auth[2] != "" && r.auth[3] != "",
+			DemoMode:       r.demo,
 		})
 	}
 	return out

@@ -55,6 +55,7 @@ type iscsiTargetDTO struct {
 	// can be had.
 	WWN            string          `json:"wwn"`
 	Initiators     []string        `json:"initiators"`
+	DemoMode       bool            `json:"demo_mode"`
 	CHAP           bool            `json:"chap"`
 	CHAPName       string          `json:"chap_name,omitempty"`
 	MutualCHAP     bool            `json:"mutual_chap"`
@@ -325,7 +326,7 @@ func (s *Server) handleISCSIConfig(w http.ResponseWriter, _ *http.Request) {
 			inits = []string{}
 		}
 		dto := iscsiTargetDTO{
-			ID: t.ID, TargetName: t.TargetName, WWN: fabricsWWN(t, base, d), Initiators: inits,
+			ID: t.ID, TargetName: t.TargetName, WWN: fabricsWWN(t, base, d), Initiators: inits, DemoMode: t.DemoMode,
 			CHAP: t.HasCHAP, MutualCHAP: t.HasMutualCHAP, Device: d,
 		}
 		if s.cfg.Token != "" {
