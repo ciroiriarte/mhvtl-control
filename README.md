@@ -537,6 +537,22 @@ from the LIO configuration in configfs (`/sys/kernel/config/target`):
 Without configfs or LIO the answer is empty (`"configfs": false`). The
 dashboard shows it as the Transport Map panel.
 
+`GET /api/v1/transports/fabrics/status` reports what
+[`mhvtl-fabrics status`](https://github.com/markh794/mhvtl/blob/master/man/mhvtl-fabrics.1.in)
+prints, run as root through `mhvtl-control-apply` (status reads its state
+file, which only root can): `targets`, the iSCSI targets with their
+endpoints, LUNs and initiators; and, when `fabrics.conf` has FC records
+(status schema 2, the FC engine of
+[markh794/mhvtl#383](https://github.com/markh794/mhvtl/issues/383)),
+`fc_targets`, `ports` (each FC port's `wwpn`, `driver`, `host`,
+`link_state`, `speed`, `enabled`, `degraded` with `degraded_reason`, its
+LUNs, and its ACLs with `logged_in` and `mapped_lun_count`), `fc_stale` and
+`warnings`. Schema 1 and 2 are read; `available` is false with a `reason`
+when the helper is not enabled, status fails, or prints a schema this
+version does not read. The dashboard shows the FC ports in the Transport
+Map, read-only. The iSCSI routes below keep the FC records of
+`fabrics.conf` as they are.
+
 ### Export a library over iSCSI
 
 mhVTL's [`mhvtl-fabrics`](https://github.com/markh794/mhvtl/blob/master/man/mhvtl-fabrics.1.in)

@@ -1775,6 +1775,62 @@
     return { tpgs: tpgs, unexported: unexported };
   }
 
+  // fcPortsView reads GET /api/v1/transports/fabrics/status (st, mhvtl-fabrics
+  // status run by the apply helper) for the Transport Map's FC ports,
+  // read-only. m is GET /transports: when st is not available, the reason
+  // is shown only if configfs has an FC target, so a host without FC gets
+  // no line about it. show is false when there is nothing to draw.
+  function fcPortsView(st, m) {
+    st = st || {};
+    var fcInMap = coerceArray(m && m.fabrics).some(function (f) {
+      return f && f.transport === "fc" && coerceArray(f.targets).length > 0;
+    });
+    if (!st.available) {
+      var reason = st.reason ? String(st.reason) : "";
+      return { show: fcInMap && reason !== "", reason: reason, ports: [], stale: [], warnings: [] };
+    }
+    var txt = function (v) { return v == null || v === "" ? "" : String(v); };
+    var ports = coerceArray(st.ports).map(function (p) {
+      var link = txt(p.link_state);
+      var speed = txt(p.speed);
+      return {
+        key: "fc/" + txt(p.wwpn),
+        wwpn: txt(p.wwpn),
+        driver: txt(p.driver) || "no driver",
+        host: txt(p.host),
+        link: link ? link + (speed && speed !== "unknown" ? " · " + speed : "") : "unknown",
+        linkUp: link === "Online",
+        present: !!p.present,
+        enabled: p.present ? !!p.enabled : null,
+        degraded: !!p.degraded_reason,
+        reason: txt(p.degraded_reason),
+        experimental: !!p.experimental,
+        fcTape: p.fc_tape === true,
+        fence: txt(p.fence_stuck),
+        luns: coerceArray(p.luns).filter(function (l) { return l && l.mapped; }).length,
+        plannedLuns: coerceArray(p.luns).length,
+        acls: coerceArray(p.acls).map(function (a) {
+          var notes = [];
+          if (!a.configured) { notes.push("dropped" + (a.acl_retained ? ", kept: " + String(a.acl_retained) : "")); }
+          if (a.configured && !a.present) { notes.push("not created yet"); }
+          if (a.fence_stuck) { notes.push("fence stuck at " + String(a.fence_stuck)); }
+          var mapped = a.mapped_lun_count != null ? coerceNumber(a.mapped_lun_count) : coerceArray(a.mapped_luns).length;
+          var planned = a.planned_lun_count != null ? coerceNumber(a.planned_lun_count) : coerceArray(a.planned_luns).length;
+          return {
+            name: txt(a.name),
+            login: a.logged_in == null ? "unknown" : a.logged_in ? "logged in" : "not logged in",
+            active: a.logged_in === true,
+            luns: mapped === planned ? String(mapped) : mapped + " of " + planned,
+            note: notes.join("; "),
+          };
+        }),
+      };
+    });
+    var stale = coerceArray(st.fc_stale).map(function (x) { return txt(x && x.fabric) + "/" + txt(x && x.wwpn); });
+    return { show: ports.length > 0 || stale.length > 0, reason: "", ports: ports, stale: stale,
+      warnings: coerceArray(st.warnings).map(String) };
+  }
+
   /* ---- iSCSI export (fabrics.conf, /api/v1/transports/iscsi) ----------- *
    * CHAP secrets live only in the dialog's password inputs: the request
    * bodies carry them, nothing derived here (rows, outcome text) does.     */
@@ -2298,6 +2354,7 @@
     transportDeviceText: transportDeviceText,
     transportSessionText: transportSessionText,
     transportView: transportView,
+    fcPortsView: fcPortsView,
     iscsiList: iscsiList,
     buildISCSISettingsBody: buildISCSISettingsBody,
     buildISCSIBindBody: buildISCSIBindBody,

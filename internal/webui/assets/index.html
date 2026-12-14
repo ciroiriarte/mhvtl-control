@@ -134,6 +134,9 @@
         <header>Transport Map <span class="count" id="transport-count"></span></header>
         <div class="panel-status" id="transport-status" data-panel-status role="alert" aria-live="polite"></div>
         <div class="body" id="transport-map"><p class="muted">Loading transports…</p></div>
+        <!-- Fibre Channel ports: mhvtl-fabrics status through the apply
+             helper (read-only). Empty without FC records. -->
+        <div class="body" id="fc-ports"></div>
         <!-- iSCSI export: fabrics.conf, written through the apply helper
              (preview, then apply) while capabilities.writes is "ok". -->
         <div class="body" id="iscsi-export"></div>

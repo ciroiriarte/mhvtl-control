@@ -68,6 +68,13 @@ const (
 	// secrets are masked, and a fabrics_plan only when it is refused.
 	OpFabricsPlan = "fabrics_plan"
 	OpFabrics     = "fabrics"
+	// OpFabricsStatus reports what mhvtl-fabrics status prints
+	// (Response.FabricsStatus), run as root: the iSCSI targets and, with FC
+	// records, the FC ports (schema 2, mhvtl-fabrics(1)). It changes
+	// nothing, takes no input but its name, no lock, and is not audited,
+	// as units; its one mhvtl-fabrics call is bounded
+	// (fabricsStatusTimeout).
+	OpFabricsStatus = "fabrics_status"
 )
 
 // Service actions. A restart and a stop run the apply sequence on the
@@ -245,6 +252,9 @@ type Response struct {
 	// mhvtl.target is not running and the unit applies the file when it
 	// starts.
 	FabricsAction string `json:"fabrics_action,omitempty"`
+	// FabricsStatus answers fabrics_status: the JSON mhvtl-fabrics status
+	// printed, as it printed it.
+	FabricsStatus json.RawMessage `json:"fabrics_status,omitempty"`
 	// Detail is text from outside the helper that the answer leaves out,
 	// such as what systemctl and mhvtl-fabrics.service printed when a
 	// reload failed: it may quote fabrics.conf. It goes to the audit log
@@ -380,7 +390,7 @@ func DecodeRequest(r io.Reader) (*Request, error) {
 		return nil, refuse(ErrBadRequest, "protocol version %d, want %d", req.V, Version)
 	}
 	switch req.Op {
-	case OpHello, OpPlan, OpApply, OpRecover, OpUnits:
+	case OpHello, OpPlan, OpApply, OpRecover, OpUnits, OpFabricsStatus:
 		if req.Action != "" || req.Library != nil || req.Target {
 			return nil, refuse(ErrBadRequest, "%s takes no action, library or target", req.Op)
 		}

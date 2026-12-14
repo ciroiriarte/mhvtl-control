@@ -656,3 +656,66 @@ test("transportView resolves LUNs to devices and lists backstores on no LUN", ()
   assert.deepStrictEqual(h.unexported, ["tape12"]);
   assert.deepStrictEqual(h.tpgs[0].hidden, ["lun_0x8000000000000000"]);
 });
+
+// GET /transports/fabrics/status is mhvtl-fabrics status with available set;
+// the fixtures are internal/transports' (schema 2 from the FC engine).
+const fabricsStatusFixture = (name) => Object.assign({ available: true }, JSON.parse(require("node:fs").readFileSync(
+  require("node:path").join(__dirname, "..", "..", "transports", "testdata", "fabrics-status", name), "utf8")));
+
+test("fcPortsView: two ports up, one ACL logged in, efct experimental with login unknown", () => {
+  const v = core.fcPortsView(fabricsStatusFixture("schema2-two-ports.json"), {});
+  assert.strictEqual(v.show, true);
+  assert.strictEqual(v.ports.length, 2);
+  const [q, e] = v.ports;
+  assert.strictEqual(q.wwpn, "21:00:00:24:ff:00:00:01");
+  assert.strictEqual(q.driver, "qla2xxx");
+  assert.strictEqual(q.host, "host7");
+  assert.strictEqual(q.link, "Online · 16 Gbit");
+  assert.strictEqual(q.linkUp, true);
+  assert.strictEqual(q.enabled, true);
+  assert.strictEqual(q.degraded, false);
+  assert.strictEqual(q.fcTape, true);
+  assert.strictEqual(q.luns, 5);
+  assert.deepStrictEqual(q.acls.map((a) => [a.name, a.login, a.active, a.luns, a.note]), [
+    ["10:00:00:10:9b:00:10:01", "not logged in", false, "5", ""],
+    ["10:00:00:10:9b:00:10:02", "logged in", true, "5", ""],
+  ]);
+  assert.strictEqual(e.driver, "efct");
+  assert.strictEqual(e.experimental, true);
+  assert.strictEqual(e.acls[0].login, "unknown");
+});
+
+test("fcPortsView: a missing port is degraded with its reason, a down link alone is not", () => {
+  const v = core.fcPortsView(fabricsStatusFixture("schema2-ports-down.json"), {});
+  const [q, e] = v.ports;
+  assert.strictEqual(q.link, "Linkdown");
+  assert.strictEqual(q.linkUp, false);
+  assert.strictEqual(q.enabled, null);
+  assert.strictEqual(q.degraded, false);
+  assert.strictEqual(e.driver, "no driver");
+  assert.strictEqual(e.link, "unknown");
+  assert.strictEqual(e.degraded, true);
+  assert.strictEqual(e.reason, "no FC host has this port name");
+  assert.strictEqual(e.acls[0].luns, "0 of 5");
+  assert.strictEqual(e.acls[0].note, "not created yet");
+});
+
+test("fcPortsView: dropped ACLs, fence markers and stale ports", () => {
+  const v = core.fcPortsView({ available: true, schema: 2, ports: [{ wwpn: "w", present: true, enabled: true, link_state: "Online", speed: "unknown",
+    acls: [{ name: "a", configured: false, present: true, logged_in: true, acl_retained: "session active", fence_stuck: "unlink", mapped_luns: [], planned_luns: [] }] }],
+    fc_stale: [{ fabric: "qla2xxx", wwpn: "x" }], warnings: ["old kernel"] }, {});
+  assert.strictEqual(v.ports[0].link, "Online");
+  assert.strictEqual(v.ports[0].acls[0].note, "dropped, kept: session active; fence stuck at unlink");
+  assert.deepStrictEqual(v.stale, ["qla2xxx/x"]);
+  assert.deepStrictEqual(v.warnings, ["old kernel"]);
+});
+
+test("fcPortsView: schema 1 or no FC draws nothing; an unavailable status shows its reason only with FC in configfs", () => {
+  assert.strictEqual(core.fcPortsView(fabricsStatusFixture("schema1-iscsi.json"), {}).show, false);
+  assert.strictEqual(core.fcPortsView(null, null).show, false);
+  const st = { available: false, reason: "unsupported mhvtl-fabrics status schema 3" };
+  assert.strictEqual(core.fcPortsView(st, { fabrics: [{ transport: "iscsi", targets: [{}] }] }).show, false);
+  const v = core.fcPortsView(st, { fabrics: [{ transport: "fc", targets: [{ wwn: "w" }] }] });
+  assert.strictEqual(v.show, true);
+  assert.strictEqual(v.reason, "unsupported mhvtl-fabrics status schema 3");
+});

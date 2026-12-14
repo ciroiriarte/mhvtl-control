@@ -57,6 +57,16 @@ allowed in and the addresses their sessions connect from; on a host other
 users log in to, set
 .BR \-api\-token .
 .PP
+.I /api/v1/transports/fabrics/status
+reports what
+.B mhvtl\-fabrics status
+prints, run as root by
+.BR mhvtl-control-apply :
+the iSCSI targets and, with FC records in
+.BR fabrics.conf (5),
+the FC ports with their link, degraded reason and ACLs (status schemas 1
+and 2).
+.PP
 .I /api/v1/transports/iscsi/config
 reads mhVTL's
 .BR fabrics.conf (5)
