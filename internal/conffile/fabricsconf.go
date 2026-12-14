@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -26,6 +27,7 @@ const (
 	fabMaxPortals    = 16
 	fabMaxInitiators = 32
 	fabMaxTargets    = 32
+	fabMaxFCTargets  = 32
 	fabMaxLUNs       = 64
 	fabMaxDevs       = 256
 	fabLineBuf       = 1024
@@ -35,11 +37,21 @@ const (
 // Record kinds. fabBad is a column-1 line upstream rejects (unknown record,
 // second iSCSI record, bad or repeated target ID); its fields are kept but
 // not checked, the header's Problem covers them.
+//
+// fabFC and fabFCTarget are the "FC:" and "FC target:" records of the FC
+// engine (fabrics.conf(5) FIBRE CHANNEL, markh794/mhvtl#383). Only their
+// headers are checked, as fab_conf_parse checks them, plus an FC record
+// with no Port and an FC target field with no value: their field values
+// (WWPNs, Initiator devices, LUN base) are left to mhvtl-fabrics, which
+// refuses the file on a bad one. The model keeps their lines as they are,
+// so an iSCSI edit leaves them byte for byte.
 const (
 	fabVersion = iota + 1
 	fabISCSI
 	fabTarget
 	fabBad
+	fabFC
+	fabFCTarget
 )
 
 // chapFields are the CHAP field names in fab_auth order.
@@ -452,6 +464,7 @@ func (c *FabricsConf) index() {
 		c.Problems = append(c.Problems, Problem{Line: i + 1, Msg: fmt.Sprintf(format, a...)})
 	}
 	cur, iscsi, targets := -1, -1, 0
+	fc, fcTargets := -1, 0
 	for i, l := range c.lines {
 		text := cText(l)
 		if msg, nul := fabLineProblem(l); nul >= 0 {
@@ -513,6 +526,29 @@ func (c *FabricsConf) index() {
 					r.kind, r.id = fabTarget, id
 					targets++
 				}
+			case name == "fc" && value == "":
+				if fc >= 0 {
+					problem(i, "second FC record")
+					break
+				}
+				r.kind, fc = fabFC, len(c.records)
+			case name == "fc target":
+				id, ok := parseFabID(value)
+				dup := false
+				for _, o := range c.records {
+					dup = dup || (o.kind == fabFCTarget && o.id == id)
+				}
+				switch {
+				case !ok:
+					problem(i, "FC target needs a device.conf Library or Drive ID")
+				case dup:
+					problem(i, "second FC target record for %d", id)
+				case fcTargets == fabMaxFCTargets:
+					problem(i, "more than %d FC targets", fabMaxFCTargets)
+				default:
+					r.kind, r.id = fabFCTarget, id
+					fcTargets++
+				}
 			default:
 				problem(i, "unknown record '%s'", name)
 			}
@@ -538,6 +574,10 @@ func (c *FabricsConf) index() {
 				problem(i, "%s has no value", name)
 			} else if msg := r.targetField(name, value); msg != "" {
 				problem(i, "%s", msg)
+			}
+		case fabFCTarget:
+			if value == "" {
+				problem(i, "%s has no value", name)
 			}
 		}
 	}
@@ -565,6 +605,18 @@ func (c *FabricsConf) index() {
 	}
 	if first >= 0 && iscsi < 0 {
 		problem(first, "iSCSI target records need an iSCSI record")
+	}
+	// Upstream reports these two with no line (fab_conf_parse, FC branch,
+	// markh794/mhvtl#383); they go on the first FC target and the FC
+	// record here.
+	for _, r := range c.records {
+		if r.kind == fabFCTarget && fc < 0 {
+			problem(r.header, "FC target records need an FC record")
+			break
+		}
+	}
+	if fc >= 0 && !slices.ContainsFunc(c.records[fc].fields, func(f fabField) bool { return f.name == "port" && f.value != "" }) {
+		problem(c.records[fc].header, "FC record lists no Port")
 	}
 }
 
@@ -897,7 +949,8 @@ func (c *FabricsConf) leadingStart(header int) int {
 // an empty slice removes them all; baseName nil leaves the Base name, ""
 // removes it. A missing iSCSI record is created after the VERSION line, or
 // else at the end of the file (in a valid file without an iSCSI record,
-// only VERSION lines can be records, so nothing else can come first).
+// only VERSION and FC records can be records, and the iSCSI one may come
+// before or after the FC ones).
 //
 // Like every edit, it returns an error and changes nothing when the file as
 // read has Problems, an argument is malformed, or the edited file would
