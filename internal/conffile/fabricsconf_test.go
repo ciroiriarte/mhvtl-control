@@ -96,6 +96,9 @@ func TestFabricsParseFull(t *testing.T) {
 	if !ok || !reflect.DeepEqual(portals, []string{"192.0.2.10:3261", "[2001:db8::1]"}) || base != "iqn.2024-01.com.example:vtl" {
 		t.Errorf("ISCSI() = %v %q %v", portals, base, ok)
 	}
+	if n := c.find(fabISCSI, 0).networks; n != nil {
+		t.Errorf("networks = %+v, want none", n)
+	}
 	want := []FabricsTarget{{
 		ID: 10, Line: 8,
 		Initiators: []string{"iqn.2024-01.com.example:pbs1", "iqn.2024-01.com.example:pbs2"},
@@ -136,6 +139,11 @@ func TestFabricsParseErrors(t *testing.T) {
 	inits.WriteString("iSCSI:\niSCSI target: 10\n")
 	for i := 0; i < 33; i++ {
 		inits.WriteString(" Initiator name: iqn.2024-01.com.example:i" + itoa(i) + "\n")
+	}
+	var nets strings.Builder
+	nets.WriteString("iSCSI:\n")
+	for i := 0; i < 33; i++ {
+		nets.WriteString(" Allowed network: 10.0." + itoa(i) + ".0/24\n")
 	}
 	targets.WriteString("iSCSI:\n")
 	for i := 0; i < 33; i++ {
@@ -194,6 +202,26 @@ func TestFabricsParseErrors(t *testing.T) {
 		{"IPv4 leading zero", "iSCSI:\n Portal: 192.0.2.01\n", 2, "is not ADDRESS"},
 		{"empty port", "iSCSI:\n Portal: 192.0.2.1:\n", 2, "is not ADDRESS"},
 		{"too many portals", portals.String(), 18, "more than 16 portals"},
+		// test_parse_allowed_network
+		{"network prefix too long", "iSCSI:\n Allowed network: 192.0.2.0/33\n", 2, "allowed network '192.0.2.0/33' is not ADDRESS[/PREFIX]"},
+		{"network prefix overflow", "iSCSI:\n Allowed network: 192.0.2.0/4294967320\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network empty prefix", "iSCSI:\n Allowed network: 192.0.2.0/\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network junk in prefix", "iSCSI:\n Allowed network: 192.0.2.0/2x\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network negative prefix", "iSCSI:\n Allowed network: 2001:db8::/-1\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network signed prefix", "iSCSI:\n Allowed network: 2001:db8::/+32\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network host name", "iSCSI:\n Allowed network: storage.example\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network IPv6 zone", "iSCSI:\n Allowed network: fe80::1%eth0\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network IPv4 leading zero", "iSCSI:\n Allowed network: 192.0.2.01\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network in brackets", "iSCSI:\n Allowed network: [2001:db8::]/32\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network too long", "iSCSI:\n Allowed network: " + strings.Repeat("0:", 35) + ":/128\n", 2, "is not ADDRESS[/PREFIX]"},
+		{"network host bits", "iSCSI:\n Allowed network: 192.0.2.1/24\n", 2, "allowed network '192.0.2.1/24' has host bits set"},
+		{"network /0 host bits", "iSCSI:\n Allowed network: 192.0.2.0/0\n", 2, "has host bits set"},
+		{"network IPv4-mapped", "iSCSI:\n Allowed network: ::ffff:192.0.2.0/120\n", 2, "allowed network '::ffff:192.0.2.0/120' is IPv4-mapped; write the IPv4 network"},
+		{"network listed twice", "iSCSI:\n Allowed network: 2001:db8::/32\n Allowed network: 2001:DB8:0::/32\n", 3, "allowed network 2001:db8::/32 is listed twice"},
+		{"network compatible twice", "iSCSI:\n Allowed network: ::1.2.3.4\n Allowed network: ::102:304/128\n", 3, "allowed network ::1.2.3.4/128 is listed twice"},
+		{"too many networks", nets.String(), 34, "more than 32 allowed networks"},
+		{"network outside iSCSI", tgt + " Allowed network: 192.0.2.0/24\n", 3, "unknown iSCSI target field 'allowed network'"},
+		{"network prefix with zero", "iSCSI:\n Allowed network: 192.0.2.0/24\n Allowed network: 192.0.2.0/024\n", 3, "allowed network 192.0.2.0/24 is listed twice"},
 		{"too many initiators", inits.String(), 35, "more than 32 initiators"},
 		{"too many targets", targets.String(), 34, "more than 32 targets"},
 		{"line too long", "iSCSI:\n#" + long(1022) + "\n", 2, "line too long"},
@@ -883,11 +911,34 @@ func TestRedactComment(t *testing.T) {
 	}
 }
 
+// Mirrors test_parse_allowed_networks: each value kept with its canonical
+// address (inet_ntop), prefix and family, in file order.
+func TestFabricsAllowedNetworks(t *testing.T) {
+	long := "10.0.0.0/" + strings.Repeat("0", 71-len("10.0.0.0/")-1) + "8" // 71 bytes, the longest accepted
+	c := mustFabrics(t, "iSCSI:\n"+
+		" Portal: [::0]\n"+
+		" Allowed network: 192.0.2.0/24\n"+
+		" allowed   NETWORK: 2001:DB8:0::/32 # site B\n"+
+		" Allowed network: 192.0.2.7\n"+
+		" Allowed network: ::1.2.3.4\n"+
+		" Allowed network: "+long+"\n")
+	want := []fabNetwork{
+		{"192.0.2.0/24", "192.0.2.0", 24, false},
+		{"2001:DB8:0::/32", "2001:db8::", 32, true},
+		{"192.0.2.7", "192.0.2.7", 32, false},
+		{"::1.2.3.4", "::1.2.3.4", 128, true},
+		{long, "10.0.0.0", 8, false},
+	}
+	if got := c.find(fabISCSI, 0).networks; !reflect.DeepEqual(got, want) {
+		t.Errorf("networks = %+v, want %+v", got, want)
+	}
+}
+
 // TestFabricsClearValues: the values of the fields a client sets and
 // reads in clear, not a secret, a comment or a commented-out line.
 func TestFabricsClearValues(t *testing.T) {
-	vals := FabricsClearValues([]byte("iSCSI:\n Base name: iqn.b\niSCSI target: 10\n CHAP name: n1 # c\n CHAP secret: s\n# Initiator name: iqn.c\n"))
-	if strings.Join(vals, ",") != "iqn.b,10,n1" {
+	vals := FabricsClearValues([]byte("iSCSI:\n Base name: iqn.b\n Allowed network: 192.0.2.0/24\niSCSI target: 10\n CHAP name: n1 # c\n CHAP secret: s\n# Initiator name: iqn.c\n"))
+	if strings.Join(vals, ",") != "iqn.b,192.0.2.0/24,10,n1" {
 		t.Errorf("FabricsClearValues = %q", vals)
 	}
 }

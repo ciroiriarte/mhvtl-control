@@ -24,6 +24,7 @@ const (
 	fabSecretMax     = 256
 	fabAddrMax       = 64
 	fabMaxPortals    = 16
+	fabMaxNetworks   = 32 // FAB_MAX_NETWORKS, include/fabrics.h of mhVTL f7b04c4 (#374)
 	fabMaxInitiators = 32
 	fabMaxTargets    = 32
 	fabMaxLUNs       = 64
@@ -71,6 +72,14 @@ type fabPortal struct {
 	ipv6       bool
 }
 
+// fabNetwork is one Allowed network: the address with the host bits clear,
+// canonical as inet_ntop writes it, and the prefix length.
+type fabNetwork struct {
+	text, addr string
+	prefix     int64
+	ipv6       bool
+}
+
 // fabRecord is one column-1 record and the field lines up to the next one.
 // The other fields hold what upstream keeps of it: only values it accepts,
 // the last one for a field given twice (upstream overwrites).
@@ -83,11 +92,12 @@ type fabRecord struct {
 	// ID, when it parses (idOK), is id.
 	isTarget, idOK bool
 
-	portals    []fabPortal // iSCSI
-	baseName   string      // iSCSI
-	initiators []string    // target
-	wwn        string      // target: Target name
-	auth       [4]string   // target: chapFields values
+	portals    []fabPortal  // iSCSI
+	networks   []fabNetwork // iSCSI: Allowed network
+	baseName   string       // iSCSI
+	initiators []string     // target
+	wwn        string       // target: Target name
+	auth       [4]string    // target: chapFields values
 }
 
 // FabricsConf is a lossless fabrics.conf. Parsing never fails; every line
@@ -354,8 +364,71 @@ func (r *fabRecord) portalConflict(p fabPortal) bool {
 	return false
 }
 
+// inetNtop is inet_ntop's text for a: Go's for IPv4 and nearly all IPv6,
+// but glibc writes an IPv6 address whose first 96 bits are zero, other
+// than :: and ::0.0.x.y, in the deprecated IPv4-compatible form "::a.b.c.d"
+// (inet_ntop6). IPv4-mapped addresses never get here.
+func inetNtop(a netip.Addr) string {
+	b := a.As16()
+	if a.Is6() && [12]byte(b[:12]) == [12]byte{} && (b[12] != 0 || b[13] != 0) {
+		return "::" + netip.AddrFrom4([4]byte(b[12:])).String()
+	}
+	return a.String()
+}
+
+// addNetwork is add_network
+// (https://github.com/markh794/mhvtl/blob/f7b04c40c3309ef0f0e5609217590c288b51db96/usr/fabrics_conf.c#L266-L324):
+// "192.0.2.0/24", "2001:db8::/32", or a bare address (/32, /128); host bits
+// set, an IPv4-mapped network and a network listed twice are refused. A
+// value that is not an IPv4 address is read as IPv6.
+func (r *fabRecord) addNetwork(value string) string {
+	if len(r.networks) == fabMaxNetworks {
+		return fmt.Sprintf("more than %d allowed networks", fabMaxNetworks)
+	}
+	bad := fmt.Sprintf("allowed network '%s' is not ADDRESS[/PREFIX]", value)
+	if len(value) >= fabAddrMax+8 {
+		return bad
+	}
+	addr, pfx, slash := strings.Cut(value, "/")
+	n := fabNetwork{text: value}
+	a, err := netip.ParseAddr(addr)
+	n.ipv6 = err != nil || !a.Is4()
+	bits := int64(32)
+	if n.ipv6 {
+		bits = 128
+		if err != nil || !a.Is6() || a.Zone() != "" {
+			return bad
+		}
+	}
+	n.prefix = bits
+	if slash {
+		// strtol after an isdigit check: no sign, no blank
+		v, rest, _ := cStrtol(pfx)
+		if pfx == "" || pfx[0] < '0' || pfx[0] > '9' || rest != "" || v > bits {
+			return bad
+		}
+		n.prefix = v
+	}
+	if p, _ := a.Prefix(int(n.prefix)); p.Addr() != a {
+		return fmt.Sprintf("allowed network '%s' has host bits set", value)
+	}
+	if a.Is4In6() {
+		return fmt.Sprintf("allowed network '%s' is IPv4-mapped; write the IPv4 network", value)
+	}
+	n.addr = inetNtop(a)
+	for _, q := range r.networks {
+		if q.prefix == n.prefix && q.addr == n.addr {
+			return fmt.Sprintf("allowed network %s/%d is listed twice", n.addr, n.prefix)
+		}
+	}
+	r.networks = append(r.networks, n)
+	return ""
+}
+
 // iscsiField is iscsi_field
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L218-L256).
+// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L218-L256),
+// with the Allowed network case of mhVTL f7b04c4
+// (https://github.com/markh794/mhvtl/blob/f7b04c40c3309ef0f0e5609217590c288b51db96/usr/fabrics_conf.c#L369-L370).
 // It returns upstream's error, or "".
 func (r *fabRecord) iscsiField(name, value string) string {
 	switch name {
@@ -371,6 +444,10 @@ func (r *fabRecord) iscsiField(name, value string) string {
 			return fmt.Sprintf("portal '%s' repeats or overlaps another portal on port %d", value, p.port)
 		}
 		r.portals = append(r.portals, p)
+	case "allowed network":
+		if msg := r.addNetwork(value); msg != "" {
+			return msg
+		}
 	case "base name":
 		// copy_value cannot fail on a valid name: it is shorter than
 		// FAB_NAME_MAX.
@@ -1338,11 +1415,12 @@ func shownName(name string) string {
 }
 
 // clearFields are the fields whose values GET /transports/iscsi/config
-// shows as they are, and that a client sets: the record headers (by their
-// column-1 names) and the indented fields other than the secrets.
+// shows as they are: configuration, not credentials, most of which a client
+// sets. The record headers (by their column-1 names) and the indented
+// fields other than the secrets.
 var clearFields = map[bool]map[string]bool{
 	true:  {"version": true, "iscsi": true, "iscsi target": true},
-	false: {"portal": true, "base name": true, "initiator name": true, "target name": true, "chap name": true, "mutual chap name": true},
+	false: {"portal": true, "allowed network": true, "base name": true, "initiator name": true, "target name": true, "chap name": true, "mutual chap name": true},
 }
 
 // clearValueSpan locates the value of line when it is one of clearFields;
