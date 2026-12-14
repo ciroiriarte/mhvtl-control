@@ -102,6 +102,9 @@ type Config struct {
 	// TargetRoot is LIO's configfs directory, read for targets that exist
 	// but mhvtl-fabrics does not own (checkForeignTargets).
 	TargetRoot string
+	// FabricsStatus runs mhvtl-fabrics status and returns its stdout, for
+	// OpFabricsStatus; nil answers that op with an error.
+	FabricsStatus func(ctx context.Context) ([]byte, error)
 }
 
 // DefaultHome is the installed helper's media home of a library when
@@ -159,7 +162,8 @@ func DefaultConfig(configDir, version string) Config {
 		FabricsState: "/run/mhvtl/fabrics.state",
 		// cfs_root,
 		// https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_cfs.c#L40
-		TargetRoot: "/sys/kernel/config/target",
+		TargetRoot:    "/sys/kernel/config/target",
+		FabricsStatus: runFabricsStatus(configDir),
 	}
 }
 
@@ -256,6 +260,14 @@ func (h *Helper) Handle(ctx context.Context, peer Peer, req *Request) Response {
 			return responseOf(err)
 		}
 		return Response{Result: ResultOK, LibraryStates: states, UnitStates: units}
+	}
+	// Fabrics status, the same: it reads, and the dashboard asks it with
+	// every transport map refresh.
+	if req.Op == OpFabricsStatus {
+		if len(req.Files)+len(req.Delete)+len(req.Dispositions)+len(req.ExpectUnits) > 0 || req.ForceToken != "" {
+			return Response{Result: ResultRefused, Error: ErrBadRequest, Message: "fabrics_status takes no input but its name"}
+		}
+		return h.fabricsStatus(ctx)
 	}
 	rec := AuditRecord{TS: h.cfg.Now(), Actor: req.Actor, Peer: peer, Op: auditOp(req), Units: req.ExpectUnits}
 	l, held, err := h.waitLock()

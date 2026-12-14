@@ -1186,6 +1186,58 @@
     });
   }
 
+  // drawFCPorts draws the FC ports of GET /transports/fabrics/status (st)
+  // under the map: per port its link, state and ACLs, read-only. Nothing
+  // when fabrics.conf has no FC records.
+  function drawFCPorts(st, m) {
+    var v = core.fcPortsView(st, m);
+    var box = $("fc-ports");
+    clear(box);
+    if (!v.show) { return; }
+    box.appendChild(mk("h3", { text: "Fibre Channel ports" }));
+    if (v.reason) {
+      box.appendChild(mk("p", { class: "muted", text: "FC port status not available: " + v.reason }));
+      return;
+    }
+    v.ports.forEach(function (p) {
+      var sec = mk("div", { class: "transport-tpg", key: p.key });
+      var head = mk("div", { class: "head" });
+      head.appendChild(mk("span", { class: "badge", text: "fc" }));
+      head.appendChild(mk("span", { class: "name", text: p.wwpn }));
+      head.appendChild(mk("span", { class: "muted", text: p.driver + (p.host ? " · " + p.host : "") }));
+      head.appendChild(mk("span", { class: "badge " + (p.linkUp ? "st-active" : "unknown"), text: p.link }));
+      var en = onOff(p.enabled);
+      head.appendChild(en || mk("span", { class: "badge unknown", text: "no target" }));
+      if (p.degraded) { head.appendChild(mk("span", { class: "badge st-failed", text: "degraded" })); }
+      if (p.experimental) { head.appendChild(mk("span", { class: "badge unknown", text: "experimental" })); }
+      if (p.fcTape) { head.appendChild(mk("span", { class: "badge", text: "FC-Tape" })); }
+      sec.appendChild(head);
+      if (p.reason) { sec.appendChild(mk("p", { class: "warn cap-line", text: p.reason })); }
+      if (p.fence) { sec.appendChild(mk("p", { class: "warn cap-line", text: "Fence stuck at " + p.fence })); }
+      sec.appendChild(mk("div", { class: "muted mono cap-line", text: "LUNs linked: " + p.luns + " of " + p.plannedLuns }));
+      sec.appendChild(mk("div", { class: "svc-scroll", key: "fcacls/" + p.key, children: [
+        mk("table", { class: "svc-table", attrs: { "aria-label": "Initiators allowed on FC port " + p.wwpn }, children: [
+          mk("thead", { children: [mk("tr", { children: [
+            mk("th", { text: "Initiator WWPN" }), mk("th", { text: "Mapped LUNs" }), mk("th", { text: "Session" }), mk("th", { text: "Note" }),
+          ] })] }),
+          mk("tbody", { children: p.acls.length ? p.acls.map(function (a) {
+            return mk("tr", { children: [
+              mk("td", { class: "mono", text: a.name }),
+              mk("td", { class: "mono", text: a.luns }),
+              mk("td", { children: [mk("span", { class: a.active ? "badge st-active" : "muted", text: a.login })] }),
+              mk("td", { class: a.note ? "warn" : "muted", text: a.note || "—" }),
+            ] });
+          }) : [mk("tr", { children: [mk("td", { class: "muted", text: "No initiators", attrs: { colspan: "4" } })] })] }),
+        ] }),
+      ] }));
+      box.appendChild(sec);
+    });
+    if (v.stale.length) {
+      box.appendChild(mk("p", { class: "muted mono cap-line", text: "No longer configured, removed at the next apply: " + v.stale.join(", ") }));
+    }
+    v.warnings.forEach(function (w) { box.appendChild(mk("p", { class: "warn", text: w })); });
+  }
+
   /* ---- iSCSI export (fabrics.conf) -------------------------------------- *
    * One row per device.conf library and standalone drive, with Export, Edit
    * and Stop exporting, and the shared settings. Every change is a dry run
@@ -1194,6 +1246,7 @@
    * configuration editor. CHAP secrets stay in the dialog's password inputs,
    * which are cleared when it closes; nothing drawn shows one.            */
   var lastTransports = null; // GET /transports, null when not read
+  var lastFabricsStatus = null; // GET /transports/fabrics/status, null when not read
   var iscsiState = { cfg: null, error: null, busy: false };
   // { mode: "bind" | "settings" | "unbind", row, gen, previewed, preview: {body, sha} of the last good preview }
   var iscsiCtx = null;
@@ -3804,6 +3857,7 @@
     if (!bg) {
       transportStatus.loading();
       setPanelGrey("transport-map", true);
+      setPanelGrey("fc-ports", true);
       busy("transport-panel", true);
     }
     // fabrics.conf for the iSCSI export section; a daemon without the
@@ -3844,8 +3898,22 @@
       }
       transportStatus.error("transports: " + e.message, bg ? "poll" : "load");
     });
-    return Promise.all([iscsiRead, mapRead]).then(function (r) {
+    // mhvtl-fabrics status for the FC ports; a daemon without the route
+    // (404) or a failed read draws no FC section.
+    var fcRead = api("/api/v1/transports/fabrics/status", { signal: signal }).then(function (st) {
+      return st || null;
+    }, function (e) {
+      if (e.name === "AbortError") { throw e; }
+      return null;
+    });
+    return Promise.all([iscsiRead, mapRead, fcRead]).then(function (r) {
       if (isStale(gen, NodeState.generation)) { return; }
+      lastFabricsStatus = r[2];
+      if (drawPanel("fcports", $("fc-ports"), bg, lastFabricsStatus, [gen, lastTransports], function () {
+        preserve($("fc-ports"), function () { drawFCPorts(lastFabricsStatus, lastTransports); });
+      })) {
+        setPanelGrey("fc-ports", false);
+      }
       iscsiState.cfg = r[0].cfg;
       iscsiState.error = r[0].error;
       transportStatus.notes(core.iscsiNotes(iscsiState.cfg));
@@ -4044,6 +4112,7 @@
     sysStatus.grey(); libStatus.grey(); diskStatus.grey(); mediaStatus.grey();
     configStatus.grey(); findingsStatus.grey(); transportStatus.grey();
     setPanelGrey("transport-map", true);
+    setPanelGrey("fc-ports", true);
     setPanelGrey("iscsi-export", true);
     lastTransports = null;
     iscsiState = { cfg: null, error: null, busy: false };

@@ -319,6 +319,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/libraries/{id}/drives/{drive}/stats", s.handleDriveStats)
 	mux.HandleFunc("GET /api/v1/storage/disks", s.handleDisks)
 	mux.HandleFunc("GET /api/v1/transports", s.handleTransports)
+	mux.HandleFunc("GET /api/v1/transports/fabrics/status", s.handleFabricsStatus)
 	mux.HandleFunc("GET /api/v1/transports/iscsi/config", s.handleISCSIConfig)
 	mux.HandleFunc("PATCH /api/v1/transports/iscsi", s.handleISCSIPatch)
 	mux.HandleFunc("POST /api/v1/transports/iscsi/bind", s.handleISCSIBind)

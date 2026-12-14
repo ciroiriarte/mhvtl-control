@@ -2042,3 +2042,48 @@ func TestISCSIHelperComposition(t *testing.T) {
 		}
 	}
 }
+
+// fcRecords are FC records (fabrics.conf(5) FIBRE CHANNEL) the iSCSI routes
+// do not edit; the WWPNs are made up.
+const fcRecords = "\n# FC export of library 10\n" +
+	"FC:\n" +
+	" Port: 21:00:00:24:ff:00:00:01   # QLE port 0\n" +
+	" Port: 10:00:00:10:9b:00:00:01\n" +
+	"\n" +
+	"FC target: 10\n" +
+	" Initiator WWPN: 10:00:00:10:9b:00:10:01\n" +
+	" Initiator devices: 10:00:00:10:9b:00:10:01 10 12\n"
+
+// A fabrics.conf with FC records has no problems, and an iSCSI bind,
+// unbind or settings change on it leaves the FC lines byte for byte.
+func TestISCSIWritesKeepFCRecords(t *testing.T) {
+	e := iscsiEnv(t, fabricsSample+fcRecords, "reload", nil)
+	rec := e.call(http.MethodGet, "/api/v1/transports/iscsi/config", nil)
+	if cfg := decodeBody[iscsiConfigDTO](t, rec); rec.Code != http.StatusOK || len(cfg.Problems) != 0 || len(cfg.Targets) != 2 {
+		t.Fatalf("config: %d %s", rec.Code, rec.Body)
+	}
+	writes := []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 30, "initiators": []string{pbsIQN}}},
+		{http.MethodPost, "/api/v1/transports/iscsi/unbind", map[string]any{"library": 10}},
+		{http.MethodPatch, "/api/v1/transports/iscsi", map[string]any{"portals": []string{"192.0.2.11"}}},
+	}
+	for i, w := range writes {
+		rec := e.call(w.method, w.path, w.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", w.method, w.path, rec.Code, rec.Body)
+		}
+		sent := e.fabricsReqs()
+		content := string(sent[len(sent)-1].Files[0].Content)
+		if c := conffile.ParseFabricsConf([]byte(content)); len(c.Problems) != 0 {
+			t.Errorf("%s: problems %v", w.path, c.Problems)
+		}
+		if !strings.HasSuffix(content, fcRecords) {
+			t.Errorf("write %d (%s) changed the FC records:\n%s", i, w.path, content)
+		}
+		// The fake helper does not write: the next edit starts from
+		// the same file.
+	}
+}

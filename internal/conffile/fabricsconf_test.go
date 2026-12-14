@@ -150,7 +150,7 @@ func TestFabricsParseErrors(t *testing.T) {
 		// test_parse_errors, in order
 		{"typo in field", "iSCSI:\n Portl: 1.2.3.4\n", 2, "unknown iSCSI field 'portl'"},
 		{"typo in initiator field", tgt + " Initator name: iqn.2024-01.x:y\n", 3, "unknown iSCSI target field 'initator name'"},
-		{"unknown record", "FC:\n", 1, "unknown record 'fc'"},
+		{"unknown record", "USB:\n", 1, "unknown record 'usb'"},
 		{"port 0", "iSCSI:\n Portal: 1.2.3.4:0\n", 2, "is not ADDRESS[:PORT]"},
 		{"port too large", "iSCSI:\n Portal: 1.2.3.4:70000\n", 2, "is not ADDRESS[:PORT]"},
 		{"host name portal", "iSCSI:\n Portal: host.example:3260\n", 2, "is not ADDRESS[:PORT]"},

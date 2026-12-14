@@ -237,10 +237,10 @@ func (s *Server) helperCall(ctx context.Context, hreq apply.Request) (resp apply
 
 // seqSteps is how far a helper call of op advances fabricsSeq: by one
 // when it is sent and one when it is answered for a call that may change
-// fabrics.conf, else not at all. Units takes no lock and never recovers;
-// hello (HelperService.Hello) neither.
+// fabrics.conf, else not at all. Units and fabrics_status take no lock
+// and never recover; hello (HelperService.Hello) neither.
 func seqSteps(op string) uint64 {
-	if op == apply.OpUnits || op == apply.OpHello {
+	if op == apply.OpUnits || op == apply.OpHello || op == apply.OpFabricsStatus {
 		return 0
 	}
 	return 2
