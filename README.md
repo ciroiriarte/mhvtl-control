@@ -549,8 +549,12 @@ configuration editor needs (see [Turn writes on](#turn-writes-on)).
 
 - `GET /api/v1/transports/iscsi/config`: the file as parsed: the portals, the
   base name, and per exported library its initiators, target name and
-  derived IQN (`wwn`), whether CHAP and mutual CHAP are set, and the
-  `device.conf` device. Secrets are never returned, and without
+  derived IQN (`wwn`), whether CHAP and mutual CHAP are set, the
+  `device.conf` device, and `demo_mode`: true when the record has
+  `Demo mode: yes`, where any initiator can discover and log in to the
+  target, listed or not (CHAP still applies when set; mhVTL's man page
+  warns against it in production). mhvtl-control reads it but never sets
+  it, and keeps the line on every edit. Secrets are never returned, and without
   `-api-token`, when any local user can read the route, neither are the
   CHAP names (`chap_name`, `mutual_chap_name`), nor a quoted field name in
   a problem's message that mentions CHAP or a secret (a CHAP name run into

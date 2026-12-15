@@ -162,6 +162,37 @@ func TestISCSIConfigSample(t *testing.T) {
 	}
 }
 
+// GET config answers each target's Demo mode as demo_mode, false when the
+// record has no Demo mode line or says no; a target in demo mode with no
+// Initiator name is listed with an empty list.
+func TestISCSIConfigDemoMode(t *testing.T) {
+	e := iscsiEnv(t, "VERSION: 1\niSCSI:\n Base name: "+baseName+"\n"+
+		"iSCSI target: 10\n Demo mode: yes\n"+
+		"iSCSI target: 30\n Demo mode: No\n Initiator name: "+pbsIQN+"\n", "reload", nil)
+	rec := e.call(http.MethodGet, "/api/v1/transports/iscsi/config", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `"demo_mode":true`) || !strings.Contains(rec.Body.String(), `"demo_mode":false`) {
+		t.Errorf("demo_mode not answered: %s", rec.Body)
+	}
+	got := decodeBody[iscsiConfigDTO](t, rec)
+	if len(got.Targets) != 2 || !got.Targets[0].DemoMode || got.Targets[1].DemoMode ||
+		got.Targets[0].Initiators == nil || len(got.Targets[0].Initiators) != 0 {
+		t.Errorf("targets = %+v", got.Targets)
+	}
+	if len(got.Problems) != 0 {
+		t.Errorf("problems %+v", got.Problems)
+	}
+	// The sample has no Demo mode line: every target answers false.
+	got = decodeBody[iscsiConfigDTO](t, iscsiEnv(t, fabricsSample, "reload", nil).call(http.MethodGet, "/api/v1/transports/iscsi/config", nil))
+	for _, tg := range got.Targets {
+		if tg.DemoMode {
+			t.Errorf("target %d: demo_mode true without a Demo mode line", tg.ID)
+		}
+	}
+}
+
 // TestISCSIConfigNoTokenNoCHAPNames: without an API token anyone local
 // reads GET config, so it answers whether CHAP is set but not the names.
 func TestISCSIConfigNoTokenNoCHAPNames(t *testing.T) {
