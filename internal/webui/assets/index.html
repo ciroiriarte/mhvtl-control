@@ -349,6 +349,7 @@
           <label>Mutual CHAP secret <input type="password" id="iscsi-mutual-secret" autocomplete="new-password"></label>
         </div>
         <label class="inline-check" id="iscsi-clear-mutual-label"><input type="checkbox" id="iscsi-clear-mutual"> Remove mutual CHAP</label>
+        <p class="muted">Secrets: 12 to 255 characters, and never the same for CHAP and mutual CHAP. Generate one with <code>openssl rand -base64 12</code> (Windows initiators accept at most 16 characters). Removing CHAP also removes initiators' own CHAP lines.</p>
       </div>
       <div class="form-grid" id="iscsi-settings-fields" hidden>
         <label>Portals (one address:port per line)

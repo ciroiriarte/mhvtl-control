@@ -17,6 +17,12 @@ VERSION: 1
 #   Portal:     address and port to listen on, repeatable. IPv6 in brackets,
 #               e.g. [2001:db8::10]:3260. Default 0.0.0.0:3260. A wildcard
 #               and a specific address can't share a port.
+#   Allowed network:
+#               source network that may reach the portals, repeatable, e.g.
+#               192.0.2.0/24 or 2001:db8::/32; a bare address is one host.
+#               Enforced on the portal ports with the nftables table
+#               "inet mhvtl_fabrics" (needs nft); without any, every address
+#               may connect. Not a credential: use CHAP too.
 #   Base name:  prefix of the target names: the target for library 10 is
 #               <Base name>.lib10. Required unless every target below sets
 #               its own Target name.
@@ -28,6 +34,7 @@ VERSION: 1
 # iqn.2024-01.com.example:vtl1.
 iSCSI:
  Portal: 192.0.2.10:3260
+# Allowed network: 192.0.2.0/24
  Base name: iqn.2003-01.org.linux-iscsi.vtl1:mhvtl
 
 # One record per exported library (or standalone drive), by its device.conf ID.
@@ -40,14 +47,33 @@ iSCSI:
 #                        the initiator must authenticate (one-way CHAP).
 #   Mutual CHAP name, Mutual CHAP secret:
 #                        the target authenticates too; the secret must
-#                        differ from the CHAP secret.
+#                        not be the CHAP secret of any record.
+#   Initiator CHAP name, Initiator CHAP secret,
+#   Initiator mutual CHAP name, Initiator mutual CHAP secret:
+#                        credentials of the Initiator name line above
+#                        them only; that initiator then ignores the
+#                        record's CHAP fields. Prefer these: with one
+#                        secret for several initiators, any of them can
+#                        pose as another (RFC 7143 section 9.2.1).
 #
 # An Initiator name is an identity, not a credential: any host on the network
 # can claim it. Without CHAP, a listed name gets full read and write access
 # to the tapes, so use CHAP unless the portal is on a trusted storage
-# network. CHAP applies to every initiator of the record. Use secrets of at
-# least 12 characters; some initiators require 12 to 16.
+# network. Either every initiator of a record has CHAP or none has.
+#
+# Secrets shorter than 12 octets are refused. RFC 7143 section 9.2.1 requires
+# IPsec unless a secret holds 96 random bits, which a typed secret does not:
+# generate one with "openssl rand -base64 12" (16 characters, the most the
+# Windows initiator accepts) or "openssl rand -base64 24".
+#
+# Without CHAP, check and apply print a warning for the record. To add it,
+# remove the '#' below and put a generated secret in place of the text in
+# angle brackets, which is refused as it is.
 iSCSI target: 10
  Initiator name: iqn.2024-01.com.example:pbs1
-# CHAP name: pbs1
-# CHAP secret: change-me-0123
+#  Initiator CHAP name: pbs1
+#  Initiator CHAP secret: <output of: openssl rand -base64 12>
+#
+# Demo mode can be used for testing. When set to yes, ANY initiator can discover/use
+# the target. SECURITY WARNING: Do NOT use in production!
+# Demo mode: yes
