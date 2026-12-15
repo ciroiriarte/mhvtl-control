@@ -293,55 +293,69 @@ func validCHAP(s string) bool {
 	return true
 }
 
+// Results of parsePortal, as parse_portal returns them.
+const (
+	portalOK     = 0
+	portalBad    = -1
+	portalMapped = -2 // an IPv4-mapped IPv6 address
+)
+
 // parsePortal is parse_portal
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L141-L184):
+// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L193-L242, from mhVTL #374):
 // "192.0.2.10", "192.0.2.10:3260", "[2001:db8::1]:3260" or "[2001:db8::1]",
-// the address as inet_pton reads it, the port 1 to 65535 (default 3260).
-func parsePortal(s string) (fabPortal, bool) {
+// the address as inet_pton reads it and kept as inet_ntop writes it, so
+// "[::0]" is the wildcard "::"; the port 1 to 65535 (default 3260). An
+// IPv4-mapped address is refused before the port is read.
+func parsePortal(s string) (fabPortal, int) {
 	if len(s) >= fabAddrMax+8 {
-		return fabPortal{}, false
+		return fabPortal{}, portalBad
 	}
 	p := fabPortal{text: s, port: 3260}
 	var port string
 	hasPort := false
+	var a netip.Addr
+	var err error
 	if strings.HasPrefix(s, "[") {
 		end := strings.IndexByte(s, ']')
 		if end < 0 {
-			return fabPortal{}, false
+			return fabPortal{}, portalBad
 		}
 		switch after := s[end+1:]; {
 		case strings.HasPrefix(after, ":"):
 			port, hasPort = after[1:], true
 		case after != "":
-			return fabPortal{}, false
+			return fabPortal{}, portalBad
 		}
-		p.addr, p.ipv6 = s[1:end], true
-		if a, err := netip.ParseAddr(p.addr); err != nil || !a.Is6() || a.Zone() != "" {
-			return fabPortal{}, false
+		p.ipv6 = true
+		if a, err = netip.ParseAddr(s[1:end]); err != nil || !a.Is6() || a.Zone() != "" {
+			return fabPortal{}, portalBad
+		}
+		if a.Is4In6() {
+			return fabPortal{}, portalMapped
 		}
 	} else {
-		p.addr = s
+		addr := s
 		if k := strings.IndexByte(s, ':'); k >= 0 {
-			p.addr, port, hasPort = s[:k], s[k+1:], true
+			addr, port, hasPort = s[:k], s[k+1:], true
 		}
-		if a, err := netip.ParseAddr(p.addr); err != nil || !a.Is4() {
-			return fabPortal{}, false
+		if a, err = netip.ParseAddr(addr); err != nil || !a.Is4() {
+			return fabPortal{}, portalBad
 		}
 	}
+	p.addr = inetNtop(a)
 	if hasPort {
 		n, rest, _ := cStrtol(port)
 		if port == "" || rest != "" || n < 1 || n > 65535 {
-			return fabPortal{}, false
+			return fabPortal{}, portalBad
 		}
 		p.port = n
 	}
-	return p, true
+	return p, portalOK
 }
 
 // portalAny is portal_any
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L186-L189):
-// the wildcard address as written, not as parsed, so "[0::0]" is no
-// wildcard.
+// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L244-L248):
+// the wildcard address, canonical, so "[0::0]" is one too.
 func portalAny(p fabPortal) bool {
 	if p.ipv6 {
 		return p.addr == "::"
@@ -350,8 +364,9 @@ func portalAny(p fabPortal) bool {
 }
 
 // portalConflict is portal_conflict
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L191-L208):
-// same family and port, and the same address text or either a wildcard.
+// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L250-L267):
+// same family and port, and the same canonical address or either a
+// wildcard.
 func (r *fabRecord) portalConflict(p fabPortal) bool {
 	for _, q := range r.portals {
 		if q.port != p.port || q.ipv6 != p.ipv6 {
@@ -436,8 +451,11 @@ func (r *fabRecord) iscsiField(name, value string) string {
 		if len(r.portals) == fabMaxPortals {
 			return fmt.Sprintf("more than %d portals", fabMaxPortals)
 		}
-		p, ok := parsePortal(value)
-		if !ok {
+		p, res := parsePortal(value)
+		if res == portalMapped {
+			return fmt.Sprintf("portal '%s' is IPv4-mapped; write the IPv4 address", value)
+		}
+		if res != portalOK {
 			return fmt.Sprintf("portal '%s' is not ADDRESS[:PORT] or [IPv6]:PORT", value)
 		}
 		if r.portalConflict(p) {

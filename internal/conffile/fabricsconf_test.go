@@ -201,6 +201,13 @@ func TestFabricsParseErrors(t *testing.T) {
 		{"IPv4 in brackets", "iSCSI:\n Portal: [192.0.2.1]\n", 2, "is not ADDRESS"},
 		{"IPv4 leading zero", "iSCSI:\n Portal: 192.0.2.01\n", 2, "is not ADDRESS"},
 		{"empty port", "iSCSI:\n Portal: 192.0.2.1:\n", 2, "is not ADDRESS"},
+		// parse_portal of mhVTL #374: IPv4-mapped refused, addresses canonical
+		{"IPv4-mapped portal", "iSCSI:\n Portal: [::ffff:192.0.2.1]\n", 2, "portal '[::ffff:192.0.2.1]' is IPv4-mapped; write the IPv4 address"},
+		{"IPv4-mapped before the port", "iSCSI:\n Portal: [::ffff:192.0.2.1]:0\n", 2, "is IPv4-mapped"},
+		{"[0::0] is the wildcard", "iSCSI:\n Portal: [0::0]\n Portal: [2001:db8::1]\n", 3, "repeats or overlaps"},
+		{"[::0] is the wildcard", "iSCSI:\n Portal: [::0]\n Portal: [2001:db8::1]\n", 3, "portal '[2001:db8::1]' repeats or overlaps another portal on port 3260"},
+		{"same address, other case", "iSCSI:\n Portal: [2001:DB8::1]\n Portal: [2001:db8::1]\n", 3, "repeats or overlaps"},
+		{"same address, other spelling", "iSCSI:\n Portal: [::1.2.3.4]\n Portal: [::102:304]\n", 3, "repeats or overlaps"},
 		{"too many portals", portals.String(), 18, "more than 16 portals"},
 		// test_parse_allowed_network
 		{"network prefix too long", "iSCSI:\n Allowed network: 192.0.2.0/33\n", 2, "allowed network '192.0.2.0/33' is not ADDRESS[/PREFIX]"},
@@ -261,7 +268,6 @@ func itoa(i int) string {
 func TestFabricsParseAccepts(t *testing.T) {
 	for name, in := range map[string]string{
 		"portals that coexist":  "iSCSI:\n Portal: 0.0.0.0:3260\n Portal: 192.0.2.1:3261\n Portal: [2001:db8::1]:3260\n",
-		"[0::0] is no wildcard": "iSCSI:\n Portal: [0::0]\n Portal: [2001:db8::1]\n",
 		"blank before the port": "iSCSI:\n Portal: 192.0.2.1: 3260\n",
 		"plus sign id":          "iSCSI:\niSCSI target: +5\n",
 		"longest line":          "iSCSI:\n#" + strings.Repeat("a", 1021) + "\n",
