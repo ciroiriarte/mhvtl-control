@@ -1019,3 +1019,63 @@ func TestRedactFabricsLeadingSpace(t *testing.T) {
 		}
 	}
 }
+
+// Demo mode: yes/no in any case, a repeat must agree, anything else is
+// refused (fab target_field in upstream mhVTL 9b57d4d).
+func TestFabricsDemoMode(t *testing.T) {
+	const head = "iSCSI:\n Base name: iqn.2024-01.x:a\niSCSI target: 1\n"
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{head + " Demo mode: yes\n", true},
+		{head + " demo   MODE: YES\n", true},
+		{head + " Demo mode: no\n", false},
+		{head + " Demo mode: yes\n Demo mode: Yes\n", true},
+		{head, false},
+	} {
+		ts := mustFabrics(t, tc.in).Targets()
+		if len(ts) != 1 || ts[0].DemoMode != tc.want {
+			t.Errorf("%q: Targets() = %+v, want DemoMode %v", tc.in, ts, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		in   string
+		line int
+		msg  string
+	}{
+		{head + " Demo mode: maybe\n", 4, "Demo mode must be 'yes' or 'no'"},
+		// strcasecmp folds ASCII only: U+017F LATIN SMALL LETTER LONG S
+		// is not 's' to mhvtl-fabrics.
+		{head + " Demo mode: yeſ\n", 4, "Demo mode must be 'yes' or 'no'"},
+		{head + " Demo mode: YEſ\n", 4, "Demo mode must be 'yes' or 'no'"},
+		{head + " Demo mode: yes\n Demo mode: no\n", 5, "Multiple conflicting demo modes in this target"},
+		{head + " Demo mode: no\n Demo mode: yes\n", 5, "Multiple conflicting demo modes in this target"},
+	} {
+		c := ParseFabricsConf([]byte(tc.in))
+		if len(c.Problems) != 1 || c.Problems[0].Msg != tc.msg || c.Problems[0].Line != tc.line {
+			t.Errorf("%q: Problems = %v, want %q on line %d", tc.in, c.Problems, tc.msg, tc.line)
+		}
+	}
+	// Two targets are independent.
+	mustFabrics(t, head+" Demo mode: yes\niSCSI target: 2\n Demo mode: no\n")
+}
+
+// A field edit leaves the Demo mode line, its comment and its position alone.
+func TestFabricsDemoModeRoundTrip(t *testing.T) {
+	in := "iSCSI:\n Base name: iqn.2024-01.x:a\niSCSI target: 1\n Demo mode: yes # lab only\n Initiator name: iqn.2024-01.x:i\n"
+	c := mustFabrics(t, in)
+	if string(c.Render()) != in {
+		t.Fatalf("round trip changed the file:\n%s", c.Render())
+	}
+	if err := c.UpsertTarget(1, TargetEdit{Initiators: []string{"iqn.2024-01.x:j"}}); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(in, "iqn.2024-01.x:i", "iqn.2024-01.x:j", 1)
+	if string(c.Render()) != want {
+		t.Errorf("after edit:\n%s\nwant:\n%s", c.Render(), want)
+	}
+	if !c.Targets()[0].DemoMode {
+		t.Error("DemoMode lost by an edit")
+	}
+}
