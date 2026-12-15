@@ -744,7 +744,7 @@ func logDirectionRefused(r *http.Request, id int, req iscsiBindRequest) {
 // or CHAP with it, compares nothing.
 //
 // This covers only the record's own CHAP and mutual CHAP pair.
-// mhvtl-fabrics (upstream branch feat/fabrics-rfc7143) compares every CHAP
+// mhvtl-fabrics (mhVTL f80b2ec) compares every CHAP
 // secret with every mutual CHAP secret of the file: other records' and
 // every initiator's own, the initiators of this very record included. So a
 // bind is also refused when the secret it sends equals one of those. That

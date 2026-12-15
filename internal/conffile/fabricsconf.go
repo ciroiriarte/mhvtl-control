@@ -6,10 +6,9 @@ package conffile
 // the planner fab_plan
 // (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L537-L611).
 // The iSCSI name and CHAP rules (per-initiator credentials, secrets of 12
-// octets or more, no secret in both directions) follow mhVTL's branch
-// feat/fabrics-rfc7143, which mhVTL master does not have yet: master's
-// mhvtl-fabrics refuses "Initiator CHAP" lines, and accepts what these
-// rules refuse.
+// octets or more, no secret in both directions) follow mhVTL master
+// f80b2ec (markh794/mhvtl#376 and #378), where fab_conf_parse is
+// https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L711-L825.
 
 import (
 	"fmt"
@@ -27,7 +26,7 @@ import (
 const (
 	fabNameMax       = 224
 	fabSecretMax     = 256
-	fabSecretMin     = 12 // FAB_SECRET_MIN, upstream branch feat/fabrics-rfc7143
+	fabSecretMin     = 12 // FAB_SECRET_MIN, mhVTL f80b2ec include/fabrics.h
 	fabAddrMax       = 64
 	fabMaxPortals    = 16
 	fabMaxInitiators = 32
@@ -50,7 +49,7 @@ const (
 
 // chapFields are the CHAP field names in fab_auth order. Each also comes
 // as "initiator " and the name: the credentials of the Initiator name line
-// before it (upstream branch feat/fabrics-rfc7143, fabrics.conf(5)).
+// before it (mhVTL f80b2ec, fabrics.conf(5)).
 var chapFields = [4]string{"chap name", "chap secret", "mutual chap name", "mutual chap secret"}
 
 // initiatorField is the prefix of the per-initiator CHAP field names.
@@ -289,7 +288,7 @@ const (
 )
 
 // ValidISCSIName is fab_valid_iscsi_name of mhVTL's usr/fabrics_conf.c
-// (upstream branch feat/fabrics-rfc7143): an iSCSI name of RFC 7143
+// (mhVTL f80b2ec): an iSCSI name of RFC 7143
 // section 4.2.7 (https://www.rfc-editor.org/rfc/rfc7143#section-4.2.7) of
 // at most 223 bytes, of lower-case letters, digits, '.', '-' and ':' only
 // (the ASCII subset RFC 3722 stringprep leaves; upper case is refused, not
@@ -566,7 +565,7 @@ func (r *fabRecord) recordAuthUsed() bool {
 }
 
 // checkTarget is check_target and check_auth of mhVTL's
-// usr/fabrics_conf.c (upstream branch feat/fabrics-rfc7143): the record's
+// usr/fabrics_conf.c (mhVTL f80b2ec): the record's
 // and each initiator's CHAP values are complete, and every initiator has
 // CHAP, its own or the record's, or none has (LIO turns authentication on
 // per target portal group).
