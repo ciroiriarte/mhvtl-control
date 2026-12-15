@@ -556,11 +556,15 @@ the API never writes those lines itself.
 
 - `GET /api/v1/transports/iscsi/config`: the file as parsed: the portals, the
   base name, and per exported library its initiators, target name and
-  derived IQN (`wwn`), whether CHAP and mutual CHAP are set, and the
-  `device.conf` device. `initiator_chap` lists the initiators with
-  `Initiator CHAP` lines of their own, which replace the record's CHAP and
-  mutual CHAP for them (left out when there are none; such lines are
-  edited by hand). Secrets are never returned, and without
+  derived IQN (`wwn`), whether CHAP and mutual CHAP are set, the
+  `device.conf` device, and `demo_mode`: true when the record has
+  `Demo mode: yes`, where any initiator can discover and log in to the
+  target, listed or not (CHAP still applies when set; mhVTL's man page
+  warns against it in production). mhvtl-control reads it but never sets
+  it, and keeps the line on every edit. `initiator_chap` lists the
+  initiators with `Initiator CHAP` lines of their own, which replace the
+  record's CHAP and mutual CHAP for them (left out when there are none;
+  such lines are edited by hand). Secrets are never returned, and without
   `-api-token`, when any local user can read the route, neither are the
   CHAP names (`chap_name`, `mutual_chap_name`), nor a quoted field name in
   a problem's message that mentions CHAP or a secret (a CHAP name run into
@@ -667,7 +671,9 @@ refused (422, field `initiators`, "a CHAP secret of this record would
 then also be used for the other direction"), which also answers one
 equality guess, against that record secret set earlier; it names no
 target and is logged the same way. A bind with `"initiators": []` is
-refused: a record without an initiator exports nothing; use unbind.
+refused: a record without an initiator exports nothing unless it has
+`Demo mode: yes`, which the API does not set (it only reads it, as
+`demo_mode`, and keeps the line on every edit); use unbind.
 
 The helper writes `fabrics.conf` mode 0600 (it may hold CHAP secrets), keeps
 the previous copy for rollback (only the latest: a successful apply removes

@@ -50,7 +50,7 @@ test("buildISCSIBindBody on an existing record: empty CHAP is unchanged, clear f
   const emptied = core.buildISCSIBindBody(10, { initiators: "\n", target_name: "iqn.t" }, existing, true);
   assert.strictEqual(emptied.body, undefined);
   assert.strictEqual(emptied.field, "initiators");
-  assert.ok(/exports nothing/.test(emptied.error) && /Stop exporting/.test(emptied.error));
+  assert.ok(/exports nothing unless it is in demo mode/.test(emptied.error) && /Stop exporting/.test(emptied.error));
   // Remove CHAP wins over typed CHAP fields, and sends no credentials.
   const cleared = core.buildISCSIBindBody(10, { initiators: "iqn.a", target_name: "iqn.t", chap_name: "x", chap_secret: SECRET,
     clear_chap: true, clear_mutual_chap: true }, existing, false).body;
@@ -172,6 +172,28 @@ test("iscsiRows without the transport map or device.conf", () => {
   assert.deepStrictEqual(only.map((r) => r.key), ["iscsi-library-10", "iscsi-drive-50", "iscsi-library-70"]);
   assert.ok(only.every((r) => r.orphan));
   assert.deepStrictEqual(core.iscsiRows(config, null, null).map((r) => r.exported), [false, false, false]);
+});
+
+test("iscsiRows warns of a target in demo mode, more strongly without CHAP", () => {
+  const demoCfg = { iscsi: { present: true }, targets: [
+    { id: 10, wwn: "iqn.x:lib10", initiators: ["iqn.a"], demo_mode: true, chap: true, chap_name: "user" },
+    { id: 30, wwn: "iqn.x:lib30", initiators: [], demo_mode: true, chap: false },
+    { id: 50, wwn: "iqn.x:d50", initiators: [], demo_mode: false, chap: false },
+  ] };
+  const [l10, l30, d50] = core.iscsiRows(config, demoCfg, null);
+  assert.strictEqual(l10.demo.severe, false);
+  assert.strictEqual(l10.demo.badge, "demo mode");
+  assert.ok(/ANY initiator can discover and use/.test(l10.demo.text) && /listed or not/.test(l10.demo.text) &&
+    /CHAP/.test(l10.demo.text) && !/no authentication/.test(l10.demo.text));
+  assert.strictEqual(l30.demo.severe, true);
+  assert.strictEqual(l30.demo.badge, "demo mode, no CHAP");
+  assert.ok(/ANY initiator can discover and use/.test(l30.demo.text) && /no authentication/.test(l30.demo.text));
+  // Not in demo mode, or not exported: no warning. Without demo_mode
+  // (a daemon from before it), none either.
+  assert.strictEqual(d50.demo, null);
+  assert.ok(core.iscsiRows(config, iscsiCfg, null).every((r) => r.demo === null));
+  // A demo-mode target with no initiator is still editable without listing one.
+  assert.deepStrictEqual(core.buildISCSIBindBody(30, { initiators: "" }, l30.target, true).body, { library: 30, dry_run: true });
 });
 
 test("no derived row carries a secret", () => {

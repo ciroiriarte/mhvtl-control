@@ -29,6 +29,7 @@ const (
 	fabSecretMin     = 12 // FAB_SECRET_MIN, mhVTL f80b2ec include/fabrics.h
 	fabAddrMax       = 64
 	fabMaxPortals    = 16
+	fabMaxNetworks   = 32 // FAB_MAX_NETWORKS, include/fabrics.h of mhVTL f7b04c4 (#374)
 	fabMaxInitiators = 32
 	fabMaxTargets    = 32
 	fabMaxLUNs       = 64
@@ -66,6 +67,7 @@ var fabCanonical = map[string]string{
 	"chap secret":        "CHAP secret",
 	"mutual chap name":   "Mutual CHAP name",
 	"mutual chap secret": "Mutual CHAP secret",
+	"demo mode":          "Demo mode",
 }
 
 // fabField is one indented "Name: value" line: name lower-cased with blanks
@@ -81,6 +83,14 @@ type fabPortal struct {
 	ipv6       bool
 }
 
+// fabNetwork is one Allowed network: the address with the host bits clear,
+// canonical as inet_ntop writes it, and the prefix length.
+type fabNetwork struct {
+	text, addr string
+	prefix     int64
+	ipv6       bool
+}
+
 // fabRecord is one column-1 record and the field lines up to the next one.
 // The other fields hold what upstream keeps of it: only values it accepts,
 // the last one for a field given twice (upstream overwrites).
@@ -93,11 +103,14 @@ type fabRecord struct {
 	// ID, when it parses (idOK), is id.
 	isTarget, idOK bool
 
-	portals    []fabPortal // iSCSI
-	baseName   string      // iSCSI
-	initiators []string    // target
-	wwn        string      // target: Target name
-	auth       [4]string   // target: chapFields values
+	portals    []fabPortal  // iSCSI
+	networks   []fabNetwork // iSCSI: Allowed network
+	baseName   string       // iSCSI
+	initiators []string     // target
+	wwn        string       // target: Target name
+	auth       [4]string    // target: chapFields values
+	demo       bool         // target: Demo mode is yes
+	demoSeen   bool         // target: a Demo mode line was read
 	// target: per initiator, its "Initiator CHAP ..." values; when all
 	// four are empty the initiator uses auth (fab_initiator_auth)
 	initAuth [][4]string
@@ -375,55 +388,69 @@ func validCHAP(s string) bool {
 	return true
 }
 
+// Results of parsePortal, as parse_portal returns them.
+const (
+	portalOK     = 0
+	portalBad    = -1
+	portalMapped = -2 // an IPv4-mapped IPv6 address
+)
+
 // parsePortal is parse_portal
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L141-L184):
+// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L193-L242, from mhVTL #374):
 // "192.0.2.10", "192.0.2.10:3260", "[2001:db8::1]:3260" or "[2001:db8::1]",
-// the address as inet_pton reads it, the port 1 to 65535 (default 3260).
-func parsePortal(s string) (fabPortal, bool) {
+// the address as inet_pton reads it and kept as inet_ntop writes it, so
+// "[::0]" is the wildcard "::"; the port 1 to 65535 (default 3260). An
+// IPv4-mapped address is refused before the port is read.
+func parsePortal(s string) (fabPortal, int) {
 	if len(s) >= fabAddrMax+8 {
-		return fabPortal{}, false
+		return fabPortal{}, portalBad
 	}
 	p := fabPortal{text: s, port: 3260}
 	var port string
 	hasPort := false
+	var a netip.Addr
+	var err error
 	if strings.HasPrefix(s, "[") {
 		end := strings.IndexByte(s, ']')
 		if end < 0 {
-			return fabPortal{}, false
+			return fabPortal{}, portalBad
 		}
 		switch after := s[end+1:]; {
 		case strings.HasPrefix(after, ":"):
 			port, hasPort = after[1:], true
 		case after != "":
-			return fabPortal{}, false
+			return fabPortal{}, portalBad
 		}
-		p.addr, p.ipv6 = s[1:end], true
-		if a, err := netip.ParseAddr(p.addr); err != nil || !a.Is6() || a.Zone() != "" {
-			return fabPortal{}, false
+		p.ipv6 = true
+		if a, err = netip.ParseAddr(s[1:end]); err != nil || !a.Is6() || a.Zone() != "" {
+			return fabPortal{}, portalBad
+		}
+		if a.Is4In6() {
+			return fabPortal{}, portalMapped
 		}
 	} else {
-		p.addr = s
+		addr := s
 		if k := strings.IndexByte(s, ':'); k >= 0 {
-			p.addr, port, hasPort = s[:k], s[k+1:], true
+			addr, port, hasPort = s[:k], s[k+1:], true
 		}
-		if a, err := netip.ParseAddr(p.addr); err != nil || !a.Is4() {
-			return fabPortal{}, false
+		if a, err = netip.ParseAddr(addr); err != nil || !a.Is4() {
+			return fabPortal{}, portalBad
 		}
 	}
+	p.addr = inetNtop(a)
 	if hasPort {
 		n, rest, _ := cStrtol(port)
 		if port == "" || rest != "" || n < 1 || n > 65535 {
-			return fabPortal{}, false
+			return fabPortal{}, portalBad
 		}
 		p.port = n
 	}
-	return p, true
+	return p, portalOK
 }
 
 // portalAny is portal_any
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L186-L189):
-// the wildcard address as written, not as parsed, so "[0::0]" is no
-// wildcard.
+// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L244-L248):
+// the wildcard address, canonical, so "[0::0]" is one too.
 func portalAny(p fabPortal) bool {
 	if p.ipv6 {
 		return p.addr == "::"
@@ -432,8 +459,9 @@ func portalAny(p fabPortal) bool {
 }
 
 // portalConflict is portal_conflict
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L191-L208):
-// same family and port, and the same address text or either a wildcard.
+// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L250-L267):
+// same family and port, and the same canonical address or either a
+// wildcard.
 func (r *fabRecord) portalConflict(p fabPortal) bool {
 	for _, q := range r.portals {
 		if q.port != p.port || q.ipv6 != p.ipv6 {
@@ -446,8 +474,71 @@ func (r *fabRecord) portalConflict(p fabPortal) bool {
 	return false
 }
 
+// inetNtop is inet_ntop's text for a: Go's for IPv4 and nearly all IPv6,
+// but glibc writes an IPv6 address whose first 96 bits are zero, other
+// than :: and ::0.0.x.y, in the deprecated IPv4-compatible form "::a.b.c.d"
+// (inet_ntop6). IPv4-mapped addresses never get here.
+func inetNtop(a netip.Addr) string {
+	b := a.As16()
+	if a.Is6() && [12]byte(b[:12]) == [12]byte{} && (b[12] != 0 || b[13] != 0) {
+		return "::" + netip.AddrFrom4([4]byte(b[12:])).String()
+	}
+	return a.String()
+}
+
+// addNetwork is add_network
+// (https://github.com/markh794/mhvtl/blob/f7b04c40c3309ef0f0e5609217590c288b51db96/usr/fabrics_conf.c#L266-L324):
+// "192.0.2.0/24", "2001:db8::/32", or a bare address (/32, /128); host bits
+// set, an IPv4-mapped network and a network listed twice are refused. A
+// value that is not an IPv4 address is read as IPv6.
+func (r *fabRecord) addNetwork(value string) string {
+	if len(r.networks) == fabMaxNetworks {
+		return fmt.Sprintf("more than %d allowed networks", fabMaxNetworks)
+	}
+	bad := fmt.Sprintf("allowed network '%s' is not ADDRESS[/PREFIX]", value)
+	if len(value) >= fabAddrMax+8 {
+		return bad
+	}
+	addr, pfx, slash := strings.Cut(value, "/")
+	n := fabNetwork{text: value}
+	a, err := netip.ParseAddr(addr)
+	n.ipv6 = err != nil || !a.Is4()
+	bits := int64(32)
+	if n.ipv6 {
+		bits = 128
+		if err != nil || !a.Is6() || a.Zone() != "" {
+			return bad
+		}
+	}
+	n.prefix = bits
+	if slash {
+		// strtol after an isdigit check: no sign, no blank
+		v, rest, _ := cStrtol(pfx)
+		if pfx == "" || pfx[0] < '0' || pfx[0] > '9' || rest != "" || v > bits {
+			return bad
+		}
+		n.prefix = v
+	}
+	if p, _ := a.Prefix(int(n.prefix)); p.Addr() != a {
+		return fmt.Sprintf("allowed network '%s' has host bits set", value)
+	}
+	if a.Is4In6() {
+		return fmt.Sprintf("allowed network '%s' is IPv4-mapped; write the IPv4 network", value)
+	}
+	n.addr = inetNtop(a)
+	for _, q := range r.networks {
+		if q.prefix == n.prefix && q.addr == n.addr {
+			return fmt.Sprintf("allowed network %s/%d is listed twice", n.addr, n.prefix)
+		}
+	}
+	r.networks = append(r.networks, n)
+	return ""
+}
+
 // iscsiField is iscsi_field
-// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L218-L256).
+// (https://github.com/markh794/mhvtl/blob/19b71bd98d8ac2371db1e23a4af8dc17e3b089f3/usr/fabrics_conf.c#L218-L256),
+// with the Allowed network case of mhVTL f7b04c4
+// (https://github.com/markh794/mhvtl/blob/f7b04c40c3309ef0f0e5609217590c288b51db96/usr/fabrics_conf.c#L369-L370).
 // It returns upstream's error, or "".
 func (r *fabRecord) iscsiField(name, value string) string {
 	switch name {
@@ -455,14 +546,21 @@ func (r *fabRecord) iscsiField(name, value string) string {
 		if len(r.portals) == fabMaxPortals {
 			return fmt.Sprintf("more than %d portals", fabMaxPortals)
 		}
-		p, ok := parsePortal(value)
-		if !ok {
+		p, res := parsePortal(value)
+		if res == portalMapped {
+			return fmt.Sprintf("portal '%s' is IPv4-mapped; write the IPv4 address", value)
+		}
+		if res != portalOK {
 			return fmt.Sprintf("portal '%s' is not ADDRESS[:PORT] or [IPv6]:PORT", value)
 		}
 		if r.portalConflict(p) {
 			return fmt.Sprintf("portal '%s' repeats or overlaps another portal on port %d", value, p.port)
 		}
 		r.portals = append(r.portals, p)
+	case "allowed network":
+		if msg := r.addNetwork(value); msg != "" {
+			return msg
+		}
 	case "base name":
 		// copy_value cannot fail on a valid name: it is shorter than
 		// FAB_NAME_MAX. ".lib<ID>" is appended to it, which only an
@@ -502,6 +600,23 @@ func (r *fabRecord) targetField(name, value string) string {
 			return fmt.Sprintf("target name '%s' is not an iSCSI name (%s)", value, fabNameFormat)
 		}
 		r.wwn = value
+		return ""
+	case "demo mode":
+		// Upstream compares with strcasecmp, which folds ASCII letters
+		// only ("yeſ" is not "yes"); a repeat must agree.
+		// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L401-L420)
+		var yes bool
+		switch asciiLower(value) {
+		case "yes":
+			yes = true
+		case "no":
+		default:
+			return "Demo mode must be 'yes' or 'no'"
+		}
+		if r.demoSeen && r.demo != yes {
+			return "Multiple conflicting demo modes in this target"
+		}
+		r.demo, r.demoSeen = yes, true
 		return ""
 	}
 	// "Initiator CHAP name:" etc. belong to the Initiator name above.
@@ -804,7 +919,12 @@ type FabricsTarget struct {
 	HasCHAP        bool
 	MutualCHAPName string
 	HasMutualCHAP  bool
-	InitiatorCHAP  []InitiatorCHAP
+	// DemoMode: "Demo mode: yes", any initiator may discover the target
+	// and log in (CHAP still applies), so the record is exported even
+	// without an Initiator name (fabrics.conf(5)). It is read only: no
+	// edit sets or clears it, and an edit keeps the line as it is.
+	DemoMode      bool
+	InitiatorCHAP []InitiatorCHAP
 }
 
 // InitiatorCHAP is the CHAP state of an initiator with "Initiator CHAP"
@@ -835,6 +955,7 @@ func (c *FabricsConf) Targets() []FabricsTarget {
 			HasCHAP:        r.auth[0] != "" && r.auth[1] != "",
 			MutualCHAPName: r.auth[2],
 			HasMutualCHAP:  r.auth[2] != "" && r.auth[3] != "",
+			DemoMode:       r.demo,
 		}
 		for k, a := range r.initAuth {
 			if authSet(a) {
@@ -1678,11 +1799,12 @@ func shownName(name string) string {
 }
 
 // clearFields are the fields whose values GET /transports/iscsi/config
-// shows as they are, and that a client sets: the record headers (by their
-// column-1 names) and the indented fields other than the secrets.
+// shows as they are: configuration, not credentials, most of which a client
+// sets. The record headers (by their column-1 names) and the indented
+// fields other than the secrets.
 var clearFields = map[bool]map[string]bool{
 	true: {"version": true, "iscsi": true, "iscsi target": true},
-	false: {"portal": true, "base name": true, "initiator name": true, "target name": true, "chap name": true, "mutual chap name": true,
+	false: {"portal": true, "allowed network": true, "base name": true, "initiator name": true, "target name": true, "chap name": true, "mutual chap name": true,
 		"initiator chap name": true, "initiator mutual chap name": true},
 }
 
