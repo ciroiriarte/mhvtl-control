@@ -50,7 +50,7 @@ test("buildISCSIBindBody on an existing record: empty CHAP is unchanged, clear f
   const emptied = core.buildISCSIBindBody(10, { initiators: "\n", target_name: "iqn.t" }, existing, true);
   assert.strictEqual(emptied.body, undefined);
   assert.strictEqual(emptied.field, "initiators");
-  assert.ok(/exports nothing/.test(emptied.error) && /Stop exporting/.test(emptied.error));
+  assert.ok(/exports nothing unless it is in demo mode/.test(emptied.error) && /Stop exporting/.test(emptied.error));
   // Remove CHAP wins over typed CHAP fields, and sends no credentials.
   const cleared = core.buildISCSIBindBody(10, { initiators: "iqn.a", target_name: "iqn.t", chap_name: "x", chap_secret: SECRET,
     clear_chap: true, clear_mutual_chap: true }, existing, false).body;

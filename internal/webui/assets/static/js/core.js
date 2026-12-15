@@ -1825,8 +1825,9 @@
   // export. Omitted fields stay unchanged: empty CHAP fields keep the CHAP
   // as it is, the initiators are sent when listed, and the target name when
   // it differs from the record's. Emptying an existing list is refused here:
-  // a record without an initiator exports nothing (fabrics.conf(5)), and
-  // the API refuses an empty list.
+  // a record without an initiator exports nothing unless it has Demo mode:
+  // yes (fabrics.conf(5)), which the API does not set, and the API refuses
+  // an empty list.
   // Returns {body} or {error, field}, field naming the request field.
   function buildISCSIBindBody(id, form, existing, dryRun) {
     form = form || {};
@@ -1837,7 +1838,7 @@
     if (inits.length) {
       body.initiators = inits;
     } else if (existing && coerceArray(existing.initiators).length) {
-      return { error: "List at least one initiator: a record without one exports nothing. To stop exporting the device, use Stop exporting.", field: "initiators" };
+      return { error: "List at least one initiator: a record without one exports nothing unless it is in demo mode, which this dialog does not set. To stop exporting the device, use Stop exporting.", field: "initiators" };
     }
     var name = String(form.target_name == null ? "" : form.target_name).trim();
     if (name !== (existing ? String(existing.target_name || "") : "")) { body.target_name = name; }

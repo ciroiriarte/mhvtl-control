@@ -633,7 +633,9 @@ sent with one stored, a bind that sets one of the two on a target where the
 other is set must send both (`chap` and `mutual_chap`), or
 `clear_mutual_chap`, and is otherwise refused (422) whatever the values. A
 bind with `"initiators": []` is refused: a record without an initiator
-exports nothing; use unbind.
+exports nothing unless it has `Demo mode: yes`, which the API does not set
+(it only reads it, as `demo_mode`, and keeps the line on every edit); use
+unbind.
 
 The helper writes `fabrics.conf` mode 0600 (it may hold CHAP secrets), keeps
 the previous copy for rollback (only the latest: a successful apply removes

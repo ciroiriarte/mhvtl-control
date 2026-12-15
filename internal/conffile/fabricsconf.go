@@ -622,8 +622,10 @@ type FabricsTarget struct {
 	HasCHAP        bool
 	MutualCHAPName string
 	HasMutualCHAP  bool
-	// DemoMode: "Demo mode: yes", any initiator may log in (CHAP still
-	// applies); the record then needs no Initiator name.
+	// DemoMode: "Demo mode: yes", any initiator may discover the target
+	// and log in (CHAP still applies), so the record is exported even
+	// without an Initiator name (fabrics.conf(5)). It is read only: no
+	// edit sets or clears it, and an edit keeps the line as it is.
 	DemoMode bool
 }
 

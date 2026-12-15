@@ -587,7 +587,7 @@ func (s *Server) handleISCSIBind(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, struct {
 			Error fieldErrorDetail `json:"error"`
 		}{fieldErrorDetail{Code: apply.ErrInvalid, Field: "initiators", Message: fmt.Sprintf(
-			"initiators is empty: a record without an initiator exports nothing (fabrics.conf(5)); to stop exporting library %d, unbind it", id)}})
+			"initiators is empty: a record without an initiator exports nothing unless it has Demo mode: yes (fabrics.conf(5)), which this API does not set; to stop exporting library %d, unbind it", id)}})
 		return
 	}
 	fields := []string{"library", "initiators", "target_name", "chap", "mutual_chap"}

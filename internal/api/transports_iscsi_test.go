@@ -773,13 +773,14 @@ func TestISCSIUnchanged(t *testing.T) {
 }
 
 // An explicit empty initiator list is refused: a record without one
-// exports nothing (fabrics.conf(5)).
+// exports nothing unless it has Demo mode: yes (fabrics.conf(5)), which the
+// API does not set, and the message says so.
 func TestISCSIBindEmptyInitiators(t *testing.T) {
 	e := iscsiEnv(t, fabricsSample, "reload", nil)
 	rec := e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", map[string]any{"library": 10, "initiators": []string{}, "dry_run": true})
 	body := decodeBody[fieldErrBody](t, rec)
 	if rec.Code != http.StatusUnprocessableEntity || body.Error.Field != "initiators" || !strings.Contains(body.Error.Message, "unbind") ||
-		!strings.Contains(body.Error.Message, "exports nothing") {
+		!strings.Contains(body.Error.Message, "exports nothing unless it has Demo mode: yes") {
 		t.Errorf("empty initiators: %d %s", rec.Code, rec.Body)
 	}
 	if n := len(e.fabricsReqs()); n != 0 {
