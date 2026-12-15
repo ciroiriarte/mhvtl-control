@@ -982,14 +982,22 @@ func TestFabricsDemoMode(t *testing.T) {
 			t.Errorf("%q: Targets() = %+v, want DemoMode %v", tc.in, ts, tc.want)
 		}
 	}
-	for in, msg := range map[string]string{
-		head + " Demo mode: maybe\n":               "Demo mode must be 'yes' or 'no'",
-		head + " Demo mode: yes\n Demo mode: no\n": "Multiple conflicting demo modes in this target",
-		head + " Demo mode: no\n Demo mode: yes\n": "Multiple conflicting demo modes in this target",
+	for _, tc := range []struct {
+		in   string
+		line int
+		msg  string
+	}{
+		{head + " Demo mode: maybe\n", 4, "Demo mode must be 'yes' or 'no'"},
+		// strcasecmp folds ASCII only: U+017F LATIN SMALL LETTER LONG S
+		// is not 's' to mhvtl-fabrics.
+		{head + " Demo mode: yeſ\n", 4, "Demo mode must be 'yes' or 'no'"},
+		{head + " Demo mode: YEſ\n", 4, "Demo mode must be 'yes' or 'no'"},
+		{head + " Demo mode: yes\n Demo mode: no\n", 5, "Multiple conflicting demo modes in this target"},
+		{head + " Demo mode: no\n Demo mode: yes\n", 5, "Multiple conflicting demo modes in this target"},
 	} {
-		c := ParseFabricsConf([]byte(in))
-		if len(c.Problems) != 1 || c.Problems[0].Msg != msg {
-			t.Errorf("%q: Problems = %v, want %q", in, c.Problems, msg)
+		c := ParseFabricsConf([]byte(tc.in))
+		if len(c.Problems) != 1 || c.Problems[0].Msg != tc.msg || c.Problems[0].Line != tc.line {
+			t.Errorf("%q: Problems = %v, want %q on line %d", tc.in, c.Problems, tc.msg, tc.line)
 		}
 	}
 	// Two targets are independent.

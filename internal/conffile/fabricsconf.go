@@ -413,13 +413,14 @@ func (r *fabRecord) targetField(name, value string) string {
 		r.wwn = value
 		return ""
 	case "demo mode":
-		// Upstream compares with strcasecmp; a repeat must agree.
-		// (https://github.com/markh794/mhvtl/blob/9b57d4dc347df117a70b554ee506d7fe153cec3b/usr/fabrics_conf.c#L325-L345)
+		// Upstream compares with strcasecmp, which folds ASCII letters
+		// only ("yeſ" is not "yes"); a repeat must agree.
+		// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L401-L420)
 		var yes bool
-		switch {
-		case strings.EqualFold(value, "yes"):
+		switch asciiLower(value) {
+		case "yes":
 			yes = true
-		case strings.EqualFold(value, "no"):
+		case "no":
 		default:
 			return "Demo mode must be 'yes' or 'no'"
 		}
