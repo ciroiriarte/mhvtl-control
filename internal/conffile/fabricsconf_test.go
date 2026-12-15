@@ -1086,7 +1086,7 @@ func TestRedactFabrics(t *testing.T) {
 
 	// The sample: only its commented-out secret changes.
 	sample := readFabricsSample(t)
-	if got, w := string(RedactFabrics([]byte(sample))), strings.Replace(sample, "# CHAP secret: change-me-0123", "# CHAP secret: ********", 1); got != w {
+	if got, w := string(RedactFabrics([]byte(sample))), strings.Replace(sample, "#  Initiator CHAP secret: <output of: openssl rand -base64 12>", "#  Initiator CHAP secret: ********", 1); got != w {
 		t.Errorf("sample redaction changed other lines:\n%s", got)
 	}
 	// A file without secrets is unchanged.
