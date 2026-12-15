@@ -1825,8 +1825,9 @@
   // export. Omitted fields stay unchanged: empty CHAP fields keep the CHAP
   // as it is, the initiators are sent when listed, and the target name when
   // it differs from the record's. Emptying an existing list is refused here:
-  // a record without an initiator exports nothing (fabrics.conf(5)), and
-  // the API refuses an empty list.
+  // a record without an initiator exports nothing unless it has Demo mode:
+  // yes (fabrics.conf(5)), which the API does not set, and the API refuses
+  // an empty list.
   // Returns {body} or {error, field}, field naming the request field.
   function buildISCSIBindBody(id, form, existing, dryRun) {
     form = form || {};
@@ -1837,7 +1838,7 @@
     if (inits.length) {
       body.initiators = inits;
     } else if (existing && coerceArray(existing.initiators).length) {
-      return { error: "List at least one initiator: a record without one exports nothing. To stop exporting the device, use Stop exporting.", field: "initiators" };
+      return { error: "List at least one initiator: a record without one exports nothing unless it is in demo mode, which this dialog does not set. To stop exporting the device, use Stop exporting.", field: "initiators" };
     }
     var name = String(form.target_name == null ? "" : form.target_name).trim();
     if (name !== (existing ? String(existing.target_name || "") : "")) { body.target_name = name; }
@@ -1883,6 +1884,21 @@
     return label + ": on" + (name ? " (" + String(name) + ")" : "");
   }
 
+  // iscsiDemo describes a target in demo mode ("Demo mode: yes" in
+  // fabrics.conf(5)), where ANY initiator can discover and use the target,
+  // listed or not, and only CHAP, when set, still applies: {severe, badge,
+  // text}, severe when there is no CHAP, so no authentication at all. null
+  // for a target not in demo mode.
+  function iscsiDemo(demo, chap) {
+    if (!demo) { return null; }
+    if (!chap) {
+      return { severe: true, badge: "demo mode, no CHAP",
+        text: "Demo mode without CHAP: ANY initiator can discover and use this target, with no authentication. Do not use in production." };
+    }
+    return { severe: false, badge: "demo mode",
+      text: "Demo mode: ANY initiator can discover and use this target, listed or not; only CHAP protects it. Do not use in production." };
+  }
+
   // iscsiRows lists one row per device.conf library and standalone drive
   // (config: GET /config), with its iSCSI export from fabrics.conf (cfg: GET
   // /transports/iscsi/config) and whether configfs shows the target (m: GET
@@ -1918,14 +1934,15 @@
     }
     var row = function (kind, id, label, t) {
       var r = { key: "iscsi-" + kind + "-" + id, kind: kind, id: id, label: label, exported: !!t, orphan: false,
-        wwn: "", targetName: "", initiators: [], chap: "", mutualChap: "", present: null, enabled: null, luns: 0, sessions: 0,
-        target: null };
+        wwn: "", targetName: "", initiators: [], chap: "", mutualChap: "", demo: null, present: null, enabled: null, luns: 0,
+        sessions: 0, target: null };
       if (!t) { return r; }
       r.wwn = String(t.wwn || "");
       r.targetName = String(t.target_name || "");
       r.initiators = coerceArray(t.initiators).map(String);
       r.chap = chapText(!!t.chap, t.chap_name, "CHAP");
       r.mutualChap = chapText(!!t.mutual_chap, t.mutual_chap_name, "Mutual CHAP");
+      r.demo = iscsiDemo(!!t.demo_mode, !!t.chap);
       // The dialog's prefill: the non-secret fields only.
       r.target = { target_name: r.targetName, initiators: r.initiators.slice(), chap: !!t.chap, mutual_chap: !!t.mutual_chap };
       if (live) {

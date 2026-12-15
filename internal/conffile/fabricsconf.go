@@ -56,6 +56,7 @@ var fabCanonical = map[string]string{
 	"chap secret":        "CHAP secret",
 	"mutual chap name":   "Mutual CHAP name",
 	"mutual chap secret": "Mutual CHAP secret",
+	"demo mode":          "Demo mode",
 }
 
 // fabField is one indented "Name: value" line: name lower-cased with blanks
@@ -88,6 +89,8 @@ type fabRecord struct {
 	initiators []string    // target
 	wwn        string      // target: Target name
 	auth       [4]string   // target: chapFields values
+	demo       bool        // target: Demo mode is yes
+	demoSeen   bool        // target: a Demo mode line was read
 }
 
 // FabricsConf is a lossless fabrics.conf. Parsing never fails; every line
@@ -409,6 +412,23 @@ func (r *fabRecord) targetField(name, value string) string {
 		}
 		r.wwn = value
 		return ""
+	case "demo mode":
+		// Upstream compares with strcasecmp, which folds ASCII letters
+		// only ("yeſ" is not "yes"); a repeat must agree.
+		// (https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L401-L420)
+		var yes bool
+		switch asciiLower(value) {
+		case "yes":
+			yes = true
+		case "no":
+		default:
+			return "Demo mode must be 'yes' or 'no'"
+		}
+		if r.demoSeen && r.demo != yes {
+			return "Multiple conflicting demo modes in this target"
+		}
+		r.demo, r.demoSeen = yes, true
+		return ""
 	}
 	for k, f := range chapFields {
 		if name != f {
@@ -602,6 +622,11 @@ type FabricsTarget struct {
 	HasCHAP        bool
 	MutualCHAPName string
 	HasMutualCHAP  bool
+	// DemoMode: "Demo mode: yes", any initiator may discover the target
+	// and log in (CHAP still applies), so the record is exported even
+	// without an Initiator name (fabrics.conf(5)). It is read only: no
+	// edit sets or clears it, and an edit keeps the line as it is.
+	DemoMode bool
 }
 
 // Targets returns the iSCSI target records in file order (a repeated ID
@@ -621,6 +646,7 @@ func (c *FabricsConf) Targets() []FabricsTarget {
 			HasCHAP:        r.auth[0] != "" && r.auth[1] != "",
 			MutualCHAPName: r.auth[2],
 			HasMutualCHAP:  r.auth[2] != "" && r.auth[3] != "",
+			DemoMode:       r.demo,
 		})
 	}
 	return out
