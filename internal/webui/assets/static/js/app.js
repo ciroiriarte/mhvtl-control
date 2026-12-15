@@ -1280,11 +1280,19 @@
       } else {
         chap.textContent = "—";
       }
+      // Demo mode: a badge by the export state, and the warning in words
+      // under the initiators, which it makes moot.
+      var exp = mk("td", { children: [mk("span", { class: "badge " + (r.exported ? "st-active" : "unknown"), text: r.exported ? "exported" : "not exported" })] });
+      var inits = mk("td", { children: [mk("div", { class: "mono", text: r.initiators.length ? r.initiators.join(", ") : (r.exported ? "none" : "—") })] });
+      if (r.demo) {
+        exp.appendChild(mk("span", { class: "badge " + (r.demo.severe ? "st-failed" : "unknown"), text: r.demo.badge, attrs: { title: r.demo.text } }));
+        inits.appendChild(mk("div", { class: "warn", text: r.demo.text }));
+      }
       return mk("tr", { children: [
         mk("td", { text: r.label }),
-        mk("td", { children: [mk("span", { class: "badge " + (r.exported ? "st-active" : "unknown"), text: r.exported ? "exported" : "not exported" })] }),
+        exp,
         mk("td", { class: "mono", text: r.wwn || "—" }),
-        mk("td", { class: "mono", text: r.initiators.length ? r.initiators.join(", ") : (r.exported ? "none" : "—") }),
+        inits,
         chap,
         iscsiLiveCell(r),
         mk("td", { children: [mk("div", { class: "iscsi-actions", children: acts })] }),
