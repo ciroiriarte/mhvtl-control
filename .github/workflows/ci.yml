@@ -21,7 +21,7 @@ jobs:
           repository: markh794/mhvtl
           # The commit the upstream citations and the personality tables
           # are checked against; a bump PR moves it with them.
-          ref: f80b2ec6ada6d836d15e82e0bd913c26b19c18a4
+          ref: 6b22cc8b796e1c9cad9793ce8b85e12d8d634428
           path: mhvtl-src
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
