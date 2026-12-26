@@ -560,7 +560,11 @@ the API never writes those lines itself.
   `device.conf` device, and `demo_mode`: true when the record has
   `Demo mode: yes`, where any initiator can discover and log in to the
   target, listed or not (CHAP still applies when set; mhVTL's man page
-  warns against it in production). mhvtl-control reads it but never sets
+  warns against it in production). Unlisted initiators use the record's
+  CHAP and mutual CHAP, so a demo mode record whose initiators have CHAP
+  of their own needs the record's CHAP too (a problem otherwise), and the
+  record's secrets count for the rule against one secret in both
+  directions (mhVTL #393). mhvtl-control reads it but never sets
   it, and keeps the line on every edit. `initiator_chap` lists the
   initiators with `Initiator CHAP` lines of their own, which replace the
   record's CHAP and mutual CHAP for them (left out when there are none;

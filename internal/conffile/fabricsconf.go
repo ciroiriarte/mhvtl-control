@@ -9,6 +9,8 @@ package conffile
 // octets or more, no secret in both directions) follow mhVTL master
 // f80b2ec (markh794/mhvtl#376 and #378), where fab_conf_parse is
 // https://github.com/markh794/mhvtl/blob/f80b2ec6ada6d836d15e82e0bd913c26b19c18a4/usr/fabrics_conf.c#L711-L825.
+// Demo mode uses the record's CHAP lines since mhVTL 6b22cc8
+// (markh794/mhvtl#393).
 
 import (
 	"fmt"
@@ -668,9 +670,25 @@ func (r *fabRecord) initiatorAuth(i int) [4]string {
 	return r.auth
 }
 
-// recordAuthUsed is record_auth_used: some initiator falls back to the
-// record's CHAP values, or the record has no initiator.
+// targetCHAP is fab_target_chap: whether the target portal group requires
+// CHAP, which LIO sets per TPG; every initiator has CHAP or none has
+// (checkTarget).
+// (https://github.com/markh794/mhvtl/blob/6b22cc8b796e1c9cad9793ce8b85e12d8d634428/usr/fabrics_conf.c#L515-L519)
+func (r *fabRecord) targetCHAP() bool {
+	if len(r.initiators) > 0 {
+		return r.initiatorAuth(0)[0] != ""
+	}
+	return r.auth[0] != ""
+}
+
+// recordAuthUsed is record_auth_used: demo mode authenticates unlisted
+// initiators with the record's CHAP values (markh794/mhvtl#393), some
+// initiator falls back to them, or the record has no initiator.
+// (https://github.com/markh794/mhvtl/blob/6b22cc8b796e1c9cad9793ce8b85e12d8d634428/usr/fabrics_conf.c#L521-L536)
 func (r *fabRecord) recordAuthUsed() bool {
+	if r.demo {
+		return true
+	}
 	for _, a := range r.initAuth {
 		if !authSet(a) {
 			return true
@@ -683,7 +701,11 @@ func (r *fabRecord) recordAuthUsed() bool {
 // usr/fabrics_conf.c (mhVTL f80b2ec): the record's
 // and each initiator's CHAP values are complete, and every initiator has
 // CHAP, its own or the record's, or none has (LIO turns authentication on
-// per target portal group).
+// per target portal group). Since mhVTL 6b22cc8 (markh794/mhvtl#393) a
+// demo mode target with CHAP also needs the record's CHAP lines: LIO
+// authenticates unlisted initiators with the TPG's auth/ group, which
+// mhvtl-fabrics writes from them
+// (https://github.com/markh794/mhvtl/blob/6b22cc8b796e1c9cad9793ce8b85e12d8d634428/usr/fabrics_conf.c#L583-L589).
 func (r *fabRecord) checkTarget() string {
 	for k := -1; k < len(r.initiators); k++ {
 		a, what := r.authAt(k), ""
@@ -717,6 +739,9 @@ func (r *fabRecord) checkTarget() string {
 		return fmt.Sprintf("target %d: initiator %s has CHAP and %s has none; give every initiator CHAP or none",
 			r.id, r.initiators[with], r.initiators[without])
 	}
+	if r.demo && r.targetCHAP() && r.auth[0] == "" {
+		return fmt.Sprintf("target %d: demo mode with CHAP needs the record's CHAP name and secret for initiators that are not listed", r.id)
+	}
 	return ""
 }
 
@@ -724,7 +749,8 @@ func (r *fabRecord) checkTarget() string {
 // (https://www.rfc-editor.org/rfc/rfc7143#section-9.2.1) forbids a secret
 // that authenticates initiators (a CHAP secret) to be configured to
 // authenticate a target (a mutual CHAP secret), in any record or for any
-// initiator. Record values no initiator falls back to are not compared.
+// initiator. Record values no initiator falls back to are not compared,
+// unless the target is in demo mode (recordAuthUsed).
 // It returns the problem and the header line of the record it is on.
 func (c *FabricsConf) checkDirections() (string, int) {
 	for i := range c.records {

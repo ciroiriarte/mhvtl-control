@@ -1342,6 +1342,36 @@ func TestISCSIDirectionRefused(t *testing.T) {
 	}
 }
 
+// TestISCSIDirectionRefusedDemoMode: in demo mode the record's CHAP lines
+// authenticate unlisted initiators even when every listed one has its own
+// (mhVTL 6b22cc8, https://github.com/markh794/mhvtl/pull/393), so a record
+// CHAP secret equal to a stored mutual CHAP secret is refused there, and
+// accepted on the same record without demo mode, where nothing uses it.
+func TestISCSIDirectionRefusedDemoMode(t *testing.T) {
+	const own = " Initiator name: iqn.2024-01.com.example:bareos\n" +
+		" Initiator CHAP name: bareos\n Initiator CHAP secret: Own-initiator-0123\n"
+	body := map[string]any{"library": 30, "dry_run": true, "chap": map[string]string{"name": "a", "secret": mutualSecret}}
+	for _, demo := range []bool{true, false} {
+		conf := strings.Replace(fabricsSample, " Initiator name: iqn.2024-01.com.example:bareos\n", own, 1)
+		if demo {
+			conf += " Demo mode: yes\n CHAP name: d\n CHAP secret: Demo-record-0123\n"
+		}
+		e := iscsiEnv(t, conf, "reload", nil)
+		rec := e.call(http.MethodPost, "/api/v1/transports/iscsi/bind", body)
+		if !demo {
+			if rec.Code != http.StatusOK {
+				t.Errorf("without demo mode: %d %s", rec.Code, rec.Body)
+			}
+			continue
+		}
+		got := decodeBody[fieldErrBody](t, rec).Error
+		if rec.Code != http.StatusUnprocessableEntity || got.Field != "chap" || !strings.Contains(got.Message, directionMsg) {
+			t.Errorf("demo mode: %d %s, want 422 field chap", rec.Code, rec.Body)
+		}
+		noSecrets(t, "demo mode", rec.Body.String(), "Own-initiator-0123", "Demo-record-0123")
+	}
+}
+
 // TestISCSIBindTargetStateEdited: the target state is read by the name the
 // applied file gives: a new target's derived name, a renamed target's new
 // name.

@@ -1406,6 +1406,78 @@ func TestFabricsDemoMode(t *testing.T) {
 	mustFabrics(t, head+" Demo mode: yes\niSCSI target: 2\n Demo mode: no\n")
 }
 
+// TestFabricsDemoModeCHAP is test_demo_mode_chap of mhVTL 6b22cc8
+// (https://github.com/markh794/mhvtl/pull/393): LIO authenticates demo
+// mode (dynamic ACL) sessions with the TPG's auth/ group, which
+// mhvtl-fabrics writes from the record's CHAP lines, so those count as
+// used and a demo mode target with CHAP needs them.
+func TestFabricsDemoModeCHAP(t *testing.T) {
+	const tgt = "iSCSI:\niSCSI target: 10\n Demo mode: yes\n"
+	for _, tc := range []struct {
+		name, in string
+		line     int
+		msg      string
+	}{
+		{"record secret is an initiator's mutual secret", tgt +
+			" CHAP name: r\n CHAP secret: rrrrrrrrrrrr\n" +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+			"  Initiator mutual CHAP name: t\n  Initiator mutual CHAP secret: rrrrrrrrrrrr\n",
+			2, "target 10: a CHAP secret is a mutual CHAP secret of target 10; one secret must not authenticate both initiators and targets"},
+		{"record mutual secret is another target's CHAP secret", tgt +
+			" CHAP name: r\n CHAP secret: rrrrrrrrrrrr\n Mutual CHAP name: m\n Mutual CHAP secret: bbbbbbbbbbbb\n" +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+			"iSCSI target: 30\n Initiator name: iqn.2024-01.x:b\n CHAP name: b\n CHAP secret: bbbbbbbbbbbb\n",
+			11, "target 30: a CHAP secret is a mutual CHAP secret of target 10"},
+		{"initiator CHAP, no record CHAP", tgt +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n",
+			2, "target 10: demo mode with CHAP needs the record's CHAP name and secret for initiators that are not listed"},
+		{"Demo mode line after the initiators", "iSCSI:\niSCSI target: 10\n" +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n Demo mode: YES\n",
+			2, "demo mode with CHAP needs the record's CHAP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := ParseFabricsConf([]byte(tc.in))
+			if len(c.Problems) != 1 || c.Problems[0].Line != tc.line || !strings.Contains(c.Problems[0].Msg, tc.msg) {
+				t.Errorf("Problems = %v, want %q on line %d", c.Problems, tc.msg, tc.line)
+			}
+			if err := c.Writable(); err == nil || !strings.Contains(err.Error(), tc.msg) {
+				t.Errorf("Writable() = %v", err)
+			}
+		})
+	}
+	for name, in := range map[string]string{
+		"no CHAP":                   tgt + " Initiator name: iqn.2024-01.x:y\n",
+		"no initiator, no CHAP":     tgt,
+		"no initiator, record CHAP": tgt + " CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n",
+		"record CHAP, listed initiators with their own or the record's": tgt +
+			" CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n" +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+			" Initiator name: iqn.2024-01.x:b\n",
+		"record CHAP, every listed initiator with its own": tgt +
+			" CHAP name: r\n CHAP secret: rrrrrrrrrrrrrrrr\n" +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+			"  Initiator mutual CHAP name: t\n  Initiator mutual CHAP secret: mmmmmmmmmmmmmmmm\n",
+		// Without demo mode the record's lines are unused: not compared,
+		// not needed.
+		"Demo mode: no, unused record secret is a mutual secret": "iSCSI:\niSCSI target: 10\n Demo mode: no\n" +
+			" CHAP name: r\n CHAP secret: rrrrrrrrrrrr\n" +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n" +
+			"  Initiator mutual CHAP name: t\n  Initiator mutual CHAP secret: rrrrrrrrrrrr\n",
+		"no demo mode, initiator CHAP only": "iSCSI:\niSCSI target: 10\n" +
+			" Initiator name: iqn.2024-01.x:a\n" +
+			"  Initiator CHAP name: a\n  Initiator CHAP secret: aaaaaaaaaaaaaaaa\n",
+	} {
+		t.Run(name, func(t *testing.T) { mustFabrics(t, in) })
+	}
+}
+
 // A field edit leaves the Demo mode line, its comment and its position alone.
 func TestFabricsDemoModeRoundTrip(t *testing.T) {
 	in := "iSCSI:\n Base name: iqn.2024-01.x:a\niSCSI target: 1\n Demo mode: yes # lab only\n Initiator name: iqn.2024-01.x:i\n"
